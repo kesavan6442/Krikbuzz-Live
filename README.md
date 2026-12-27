@@ -118,7 +118,7 @@ Copy `.env.example` to `.env` if needed:
   MONGODB_URI=mongodb://127.0.0.1:27017/krikbuzz-live
   JWT_SECRET=your_random_secret_here
   GEMINI_API_KEY=
-  GEMINI_MODEL=gemini-2.0-flash
+  GEMINI_MODEL=gemini-3.5-flash-lite
   FRONTEND_URL=http://localhost:5173
   ENABLE_DEMO_SIMULATOR=true
   SIMULATOR_INTERVAL_MS=3000
@@ -237,11 +237,11 @@ Because Krikbuzz Live runs a **persistent WebSocket server (`/ws` + Socket.IO)**
 | Predictions locking, unique `cycle` index, concurrent duplicate protection, atomic scoring (M4) | Yes | Yes | No | — |
 | Leaderboard ranking | Yes | Yes | No | — |
 | Fan chat broadcast, `429` rate limit (5/10s), `422` moderation & fallback (M5) | Yes | Yes | No | — |
-| AI commentary (async non-blocking) & fallback (M6a) | Yes | Fallback tested (no live Gemini key set) | No | — |
-| Ask the Match grounded in MongoDB facts (M6b) | Yes | Fallback tested (no live Gemini key set) | No | — |
+| AI commentary (async non-blocking) & fallback (M6a) | Yes | Yes (`source: "gemini"`) | No | — |
+| Ask the Match grounded in MongoDB facts (M6b) | Yes | Yes (`source: "gemini"` + off-topic refusal) | No | — |
 | Responsive light UI, Lucide icons, loading/empty/error states, accessibility (M7) | Yes | Yes (build + browser check) | No | — |
 | Redis Pub/Sub multi-instance WS bridge (G1) | Yes | Code ready (no local Redis running) | No | — |
-| AI Innings Summary with 3 highlights (G2) | Yes | Fallback unit-tested | No | — |
+| AI Innings Summary with 3 highlights (G2) | Yes | Yes (`source: "gemini"`, 3 highlights) | No | — |
 | Wicket browser notifications (Bonus) | Yes | Build verified | No | — |
 | Offline scorecard PWA (`manifest.json` + `sw.js`) (Bonus) | Yes | Build verified | No | — |
 | Voice "Ask the Match" (Web Speech API) (Bonus) | Yes | Build verified | No | — |

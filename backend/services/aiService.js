@@ -20,7 +20,7 @@ async function callGemini(promptText) {
     return null;
   }
 
-  const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
 
   const controller = new AbortController();
@@ -38,7 +38,7 @@ async function callGemini(promptText) {
         ],
         generationConfig: {
           temperature: 0.4,
-          maxOutputTokens: 180,
+          maxOutputTokens: 250,
         },
       }),
       signal: controller.signal,
