@@ -1,6 +1,8 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import Navbar from "./components/Navbar";
+import BottomWave from "./components/BottomWave";
+import MobileBottomNav from "./components/MobileBottomNav";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
@@ -25,6 +27,8 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
+          <BottomWave />
+          <MobileBottomNav />
         </div>
       </BrowserRouter>
     </AuthProvider>

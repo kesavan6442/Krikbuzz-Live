@@ -1,6 +1,7 @@
 const Ball = require("../models/Ball");
 const Match = require("../models/Match");
 const Prediction = require("../models/Prediction");
+const { broadcastPredictionResult } = require("../sockets/socketHandler");
 
 const VALID_BUCKETS = ["0-5", "6-10", "11+"];
 
@@ -60,7 +61,7 @@ async function scoreOverPredictions(matchId, innings, over, inningsStartSeq = 0,
       over,
       status: "pending",
     })
-      .select("_id bucket")
+      .select("_id userId bucket")
       .lean();
 
     let scoredCount = 0;
@@ -82,6 +83,20 @@ async function scoreOverPredictions(matchId, innings, over, inningsStartSeq = 0,
 
       if (updated) {
         scoredCount += 1;
+        const outcome = points === 10 ? "exact" : points === 3 ? "adjacent" : "miss";
+        // Notify connected fans instantly so the predictor immediately sees Won / Close / Missed
+        broadcastPredictionResult(matchId, {
+          userId: pred.userId.toString(),
+          matchId,
+          cycle,
+          innings,
+          over,
+          bucket: pred.bucket,
+          actualBucket: getBucketForRuns(actualRuns),
+          actualRuns,
+          points,
+          outcome,
+        });
       }
     }
 

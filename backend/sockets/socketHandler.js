@@ -110,10 +110,15 @@ function deliverLocalEvent(event, matchId, payload) {
   }
 
   if (io) {
-    if (event === "match") io.to(`match:${matchId}`).emit("matchUpdate", payload.data);
-    if (event === "commentary") io.to(`match:${matchId}`).emit("commentary", payload);
+    if (event === "match") {
+      io.to(`match:${matchId}`).emit("matchUpdate", payload.data);
+      // Lightweight summary event for Home page match cards (does not mix ball feeds)
+      io.to("lobby").emit("matchCardUpdate", payload.data);
+    }
+    if (event === "commentary") io.to(`match:${matchId}`).emit("commentary", { ...payload, matchId });
     if (event === "chat") io.to(`match:${matchId}`).emit("chat", payload.data);
-    if (event === "inningsSummary") io.to(`match:${matchId}`).emit("inningsSummary", payload.data);
+    if (event === "inningsSummary") io.to(`match:${matchId}`).emit("inningsSummary", { ...payload.data, matchId });
+    if (event === "predictionResult") io.to(`match:${matchId}`).emit("predictionResult", { ...payload.data, matchId });
   }
 }
 
@@ -204,6 +209,18 @@ function initSockets(httpServer, allowedOrigin) {
       if (targetMatchId) {
         socket.leave(`match:${targetMatchId}`);
       }
+      if (currentMatchId === targetMatchId) {
+        currentMatchId = null;
+      }
+    });
+
+    // Lightweight room for Home page live match cards (receives matchCardUpdate only)
+    socket.on("joinLobby", () => {
+      socket.join("lobby");
+    });
+
+    socket.on("leaveLobby", () => {
+      socket.leave("lobby");
     });
   });
 
@@ -295,6 +312,10 @@ function broadcastInningsSummary(matchId, summary) {
   emitEvent("inningsSummary", matchId, { type: "inningsSummary", data: summary });
 }
 
+function broadcastPredictionResult(matchId, result) {
+  emitEvent("predictionResult", matchId, { type: "predictionResult", data: result });
+}
+
 function broadcastChatMessage(matchId, chatDoc) {
   emitEvent("chat", matchId, {
     type: "chat",
@@ -316,6 +337,7 @@ module.exports = {
   broadcastCommentaryUpdate,
   broadcastMatchUpdate,
   broadcastInningsSummary,
+  broadcastPredictionResult,
   broadcastChatMessage,
   formatBallMessage,
 };

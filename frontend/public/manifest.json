@@ -8,9 +8,10 @@
   "theme_color": "#0d66f2",
   "icons": [
     {
-      "src": "/hero-stadium-light.jpg",
+      "src": "/krikbuzz-logo.jpg",
       "sizes": "512x512",
-      "type": "image/jpeg"
+      "type": "image/jpeg",
+      "purpose": "any maskable"
     }
   ]
 }

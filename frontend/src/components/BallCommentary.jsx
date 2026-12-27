@@ -34,21 +34,40 @@ export default function BallCommentary({ balls }) {
         </div>
       ) : (
         <div className="kb-scroll-panel pe-1">
-          {ordered.map((ball) => {
+          {ordered.map((ball, index) => {
             const display = getBallDisplay(ball);
+            const isLatest = index === 0;
             return (
               <div
                 key={ball.seq}
-                className="d-flex align-items-center gap-3 py-2 px-1 kb-border-bottom"
+                className={`d-flex align-items-start align-items-sm-center gap-2 gap-sm-3 py-2 px-2 kb-border-bottom kb-ball-enter ${
+                  isLatest ? "kb-latest-ball-row rounded-2" : ""
+                }`}
               >
-                <span className="small fw-semibold kb-muted" style={{ width: 38 }}>
+                <span className="small fw-semibold kb-muted flex-shrink-0" style={{ width: 36 }}>
                   {ball.over - 1}.{ball.ball}
                 </span>
                 <span className={`kb-ball-badge ${display.className}`}>
                   {display.label}
                 </span>
-                <div className="flex-grow-1 small text-dark">{ball.commentary}</div>
-                <span className="kb-muted d-none d-sm-inline" style={{ fontSize: "0.75rem" }}>
+                <div className="flex-grow-1 small">
+                  <div className="d-flex flex-wrap align-items-center gap-2">
+                    <span className={isLatest ? "fw-semibold text-dark" : "text-dark"}>
+                      {ball.commentary}
+                    </span>
+                    {isLatest && (
+                      <span className="badge bg-primary-subtle text-primary" style={{ fontSize: "0.64rem" }}>
+                        LATEST
+                      </span>
+                    )}
+                  </div>
+                  {(ball.bowler || ball.batsman) && (
+                    <div className="kb-muted" style={{ fontSize: "0.72rem" }}>
+                      {ball.bowler} to {ball.batsman}
+                    </div>
+                  )}
+                </div>
+                <span className="kb-muted d-none d-sm-inline flex-shrink-0" style={{ fontSize: "0.74rem" }}>
                   #{ball.seq}
                 </span>
               </div>

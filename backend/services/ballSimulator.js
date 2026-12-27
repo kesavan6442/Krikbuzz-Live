@@ -23,8 +23,25 @@ const BOWLERS_A = ["J. Bumrah", "M. Shami", "R. Ashwin", "A. Patel", "M. Siraj"]
 const BOWLERS_B = ["M. Starc", "P. Cummins", "J. Hazlewood", "A. Zampa", "S. Curran"];
 const WICKET_TYPES = ["bowled", "caught", "lbw", "run out", "stumped"];
 
-let simulatorTimer = null;
-let isTickRunning = false;
+// Independent per-match simulator registry: matchId -> { timer, running, intervalMs }
+const simulators = new Map();
+
+// Computes a human-readable match result from actual chase scores
+function buildMatchResult(match, finalScore) {
+  if (!Number.isFinite(match.target) || match.target <= 0) {
+    return "Match completed";
+  }
+  if (finalScore.runs >= match.target) {
+    const wicketsLeft = Math.max(0, 10 - finalScore.wickets);
+    return `${match.battingTeam} won by ${wicketsLeft} wicket${wicketsLeft === 1 ? "" : "s"}`;
+  }
+  const firstRuns = match.target - 1;
+  if (finalScore.runs === firstRuns) {
+    return "Match tied";
+  }
+  const margin = firstRuns - finalScore.runs;
+  return `${match.bowlingTeam} won by ${margin} run${margin === 1 ? "" : "s"}`;
+}
 
 // Picks a realistic random cricket delivery outcome
 function generateRandomDelivery(match) {
@@ -134,6 +151,25 @@ async function ensureDemoMatch() {
     }
   }
 
+  // If already in Innings 2 without target saved yet, recover firstInningsScore from real stored data
+  if (match && match.innings === 2 && !match.target) {
+    const summary = (match.inningsSummaries || []).find(
+      (s) => s.innings === 1 && (!s.cycle || s.cycle === (match.cycle || 1))
+    );
+    let firstScore = null;
+    if (summary && typeof summary.score === "string") {
+      const parsedRuns = parseInt(summary.score.split("/")[0], 10);
+      if (!Number.isNaN(parsedRuns)) firstScore = parsedRuns;
+    }
+    if (firstScore !== null) {
+      match = await Match.findOneAndUpdate(
+        { matchId: DEMO_MATCH_ID },
+        { $set: { firstInningsScore: firstScore, target: firstScore + 1 } },
+        { new: true }
+      );
+    }
+  }
+
   return match;
 }
 
@@ -183,8 +219,15 @@ async function recordSimulatedBall(matchId) {
     commentary: instantCommentary,
   });
 
+  const targetChased =
+    match.innings === 2 &&
+    Number.isFinite(match.target) &&
+    match.target > 0 &&
+    updatedScore.runs >= match.target;
   const inningsEnded =
-    updatedScore.wickets >= 10 || updatedScore.legalBalls >= match.totalOvers * 6;
+    updatedScore.wickets >= 10 ||
+    updatedScore.legalBalls >= match.totalOvers * 6 ||
+    targetChased;
 
   // Build updated match state snapshot
   const updateFields = {
@@ -215,20 +258,26 @@ async function recordSimulatedBall(matchId) {
     { new: true }
   );
 
+  const formattedSnapshot = formatMatchResponse(savedMatch);
   const scoreSnapshot = {
-    innings: savedMatch.innings,
-    battingTeam: savedMatch.battingTeam,
-    bowlingTeam: savedMatch.bowlingTeam,
-    runs: savedMatch.runs,
-    wickets: savedMatch.wickets,
-    legalBalls: savedMatch.legalBalls,
-    overs: formatOvers(savedMatch.legalBalls),
-    runRate: savedMatch.runRate,
+    innings: formattedSnapshot.innings,
+    battingTeam: formattedSnapshot.battingTeam,
+    bowlingTeam: formattedSnapshot.bowlingTeam,
+    runs: formattedSnapshot.runs,
+    wickets: formattedSnapshot.wickets,
+    legalBalls: formattedSnapshot.legalBalls,
+    overs: formattedSnapshot.overs,
+    runRate: formattedSnapshot.runRate,
+    firstInningsScore: formattedSnapshot.firstInningsScore,
+    target: formattedSnapshot.target,
+    runsRequired: formattedSnapshot.runsRequired,
+    ballsRemaining: formattedSnapshot.ballsRemaining,
+    requiredRunRate: formattedSnapshot.requiredRunRate,
   };
 
   // Broadcast live ball IMMEDIATELY (never wait for Gemini)
   broadcastBall(matchId, ballDoc, scoreSnapshot);
-  broadcastMatchUpdate(matchId, formatMatchResponse(savedMatch));
+  broadcastMatchUpdate(matchId, formattedSnapshot);
 
   // Score predictions atomically when an over completes or innings ends
   if (updatedScore.overCompleted) {
@@ -296,8 +345,10 @@ async function recordSimulatedBall(matchId) {
     });
   }
 
-  // Handle innings transition so the demo simulator continues indefinitely
-  if (inningsEnded && matchId === DEMO_MATCH_ID) {
+  // Handle innings transition:
+  // - "demo" loops indefinitely for evaluation walkthroughs.
+  // - Any other match switches to Innings 2, then marks itself "completed" and stops its simulator.
+  if (inningsEnded) {
     if (match.innings === 1) {
       savedMatch = await Match.findOneAndUpdate(
         { matchId },
@@ -306,6 +357,8 @@ async function recordSimulatedBall(matchId) {
             innings: 2,
             battingTeam: match.teamB,
             bowlingTeam: match.teamA,
+            firstInningsScore: updatedScore.runs,
+            target: updatedScore.runs + 1,
             runs: 0,
             wickets: 0,
             legalBalls: 0,
@@ -315,7 +368,7 @@ async function recordSimulatedBall(matchId) {
         },
         { new: true }
       );
-    } else {
+    } else if (matchId === DEMO_MATCH_ID) {
       // Restart demo match innings 1 with a new cycle while keeping nextSeq strictly increasing
       savedMatch = await Match.findOneAndUpdate(
         { matchId },
@@ -324,6 +377,9 @@ async function recordSimulatedBall(matchId) {
             innings: 1,
             battingTeam: match.teamA,
             bowlingTeam: match.teamB,
+            firstInningsScore: null,
+            target: null,
+            result: "",
             runs: 0,
             wickets: 0,
             legalBalls: 0,
@@ -334,6 +390,20 @@ async function recordSimulatedBall(matchId) {
         },
         { new: true }
       );
+    } else {
+      // Complete non-demo match and stop its dedicated simulator loop
+      const resultText = buildMatchResult(match, updatedScore);
+      savedMatch = await Match.findOneAndUpdate(
+        { matchId },
+        {
+          $set: {
+            status: "completed",
+            result: resultText,
+          },
+        },
+        { new: true }
+      );
+      stopMatchSimulator(matchId);
     }
     broadcastMatchUpdate(matchId, formatMatchResponse(savedMatch));
   }
@@ -401,59 +471,93 @@ async function tryAcquireSimulatorLease(matchId, leaseMs) {
   return Boolean(acquired);
 }
 
-// Starts the automatic continuous ball simulator for the "demo" match.
-// Guarded so it can never be started twice inside the same process.
-async function startDemoSimulator() {
-  if (simulatorTimer) {
-    return;
+// Starts an independent simulator loop for a specific matchId.
+// Prevents duplicate loops for the same match and refuses to run on completed matches.
+async function startMatchSimulator(matchId, customIntervalMs = null) {
+  const targetMatchId = String(matchId || "").trim();
+  if (!targetMatchId || simulators.has(targetMatchId)) {
+    return false;
   }
 
-  const enabled = String(process.env.ENABLE_DEMO_SIMULATOR || "true").toLowerCase() !== "false";
-  if (!enabled) {
-    console.log("Demo ball simulator is disabled by ENABLE_DEMO_SIMULATOR=false");
-    return;
+  const match = await Match.findOne({ matchId: targetMatchId }).lean();
+  if (!match || match.status === "completed") {
+    return false;
   }
 
-  await ensureDemoMatch();
+  const intervalMs = Math.max(
+    1000,
+    parseInt(customIntervalMs ?? process.env.SIMULATOR_INTERVAL_MS, 10) || 3000
+  );
 
-  const intervalMs = Math.max(1000, parseInt(process.env.SIMULATOR_INTERVAL_MS, 10) || 3000);
-  console.log(`Starting demo ball simulator (interval: ${intervalMs}ms)`);
+  const state = { timer: null, running: false, intervalMs };
+  simulators.set(targetMatchId, state);
+  console.log(`Starting ball simulator for "${targetMatchId}" (interval: ${intervalMs}ms)`);
 
-  simulatorTimer = setInterval(async () => {
-    if (isTickRunning) return;
-    isTickRunning = true;
+  state.timer = setInterval(async () => {
+    if (state.running) return;
+    state.running = true;
 
     try {
-      // Leave a small safety margin so the lease expires just before the next tick
-      const leaseMs = Math.max(800, intervalMs - 250);
-      const hasLease = await tryAcquireSimulatorLease(DEMO_MATCH_ID, leaseMs);
-      if (!hasLease) {
+      const current = await Match.findOne({ matchId: targetMatchId }).select("status").lean();
+      if (!current || current.status === "completed") {
+        stopMatchSimulator(targetMatchId);
         return;
       }
 
-      await recordSimulatedBall(DEMO_MATCH_ID);
+      const leaseMs = Math.max(800, intervalMs - 250);
+      const hasLease = await tryAcquireSimulatorLease(targetMatchId, leaseMs);
+      if (!hasLease) return;
+
+      await recordSimulatedBall(targetMatchId);
     } catch (error) {
-      console.error("Demo simulator tick error:", error.message);
+      console.error(`Simulator tick error (${targetMatchId}):`, error.message);
     } finally {
-      isTickRunning = false;
+      state.running = false;
     }
   }, intervalMs);
+
+  return true;
+}
+
+function stopMatchSimulator(matchId) {
+  const targetMatchId = String(matchId || "").trim();
+  const state = simulators.get(targetMatchId);
+  if (!state) return false;
+  clearInterval(state.timer);
+  simulators.delete(targetMatchId);
+  return true;
+}
+
+function getActiveSimulatorIds() {
+  return Array.from(simulators.keys());
+}
+
+// Preserves existing startup helper for the default always-live "demo" match
+async function startDemoSimulator() {
+  const enabled = String(process.env.ENABLE_DEMO_SIMULATOR || "true").toLowerCase() !== "false";
+  if (!enabled) {
+    console.log("Demo ball simulator is disabled by ENABLE_DEMO_SIMULATOR=false");
+    return false;
+  }
+
+  await ensureDemoMatch();
+  return startMatchSimulator(DEMO_MATCH_ID);
 }
 
 function stopDemoSimulator() {
-  if (simulatorTimer) {
-    clearInterval(simulatorTimer);
-    simulatorTimer = null;
-  }
+  return stopMatchSimulator(DEMO_MATCH_ID);
 }
 
 // Admin-only endpoint controller: POST /api/matches/:id/simulate
 async function simulateBallEndpoint(req, res) {
   try {
     const matchId = req.params.id;
-    const matchExists = await Match.exists({ matchId });
-    if (!matchExists) {
+    const match = await Match.findOne({ matchId }).select("status").lean();
+    if (!match) {
       return res.status(404).json({ error: "Match not found" });
+    }
+    if (match.status === "completed" && matchId !== DEMO_MATCH_ID) {
+      return res.status(400).json({ error: "Match is already completed" });
     }
 
     const result = await recordSimulatedBall(matchId);
@@ -468,6 +572,9 @@ module.exports = {
   DEMO_MATCH_ID,
   ensureDemoMatch,
   recordSimulatedBall,
+  startMatchSimulator,
+  stopMatchSimulator,
+  getActiveSimulatorIds,
   startDemoSimulator,
   stopDemoSimulator,
   simulateBallEndpoint,

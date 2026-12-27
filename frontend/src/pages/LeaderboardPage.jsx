@@ -17,14 +17,41 @@ export default function LeaderboardPage() {
   const { user, isAuthenticated, logout } = useAuth();
   const navigate = useNavigate();
 
+  const [matches, setMatches] = useState([]);
+  const [selectedMatchId, setSelectedMatchId] = useState("");
   const [leaderboard, setLeaderboard] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    async function load() {
+    async function loadMatches() {
       try {
-        const res = await api.get("/matches/demo/leaderboard");
+        const res = await api.get("/matches");
+        const list = res.data.matches || [];
+        setMatches(list);
+        if (list.length > 0) {
+          const preferred = list.find((m) => m.status === "live") || list[0];
+          setSelectedMatchId((prev) => prev || preferred.matchId);
+        } else {
+          setLoading(false);
+        }
+      } catch (err) {
+        setError(err.response?.data?.error || "Could not load matches.");
+        setLoading(false);
+      }
+    }
+
+    loadMatches();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedMatchId) return;
+
+    async function loadLeaderboard() {
+      setLoading(true);
+      setError("");
+      try {
+        const res = await api.get(`/matches/${selectedMatchId}/leaderboard`);
         setLeaderboard(res.data.leaderboard || []);
       } catch (err) {
         setError(err.response?.data?.error || "Could not load leaderboard.");
@@ -33,8 +60,10 @@ export default function LeaderboardPage() {
       }
     }
 
-    load();
-  }, []);
+    loadLeaderboard();
+  }, [selectedMatchId]);
+
+  const selectedMatch = matches.find((m) => m.matchId === selectedMatchId);
 
   function handleLogout() {
     logout();
@@ -45,13 +74,16 @@ export default function LeaderboardPage() {
     <div className="container py-4">
       <div className="row g-4">
         {isAuthenticated && (
-          <div className="col-lg-3">
+          <div className="col-lg-3 d-none d-lg-block">
             <aside className="kb-sidebar p-3 d-flex flex-column gap-2 h-100">
               <NavLink to="/dashboard" className="kb-side-link">
                 <LayoutDashboard size={18} strokeWidth={2} />
                 <span>Dashboard</span>
               </NavLink>
-              <NavLink to="/match/demo" className="kb-side-link">
+              <NavLink
+                to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
+                className="kb-side-link"
+              >
                 <Radio size={18} strokeWidth={2} />
                 <span>Live Match</span>
               </NavLink>
@@ -78,15 +110,36 @@ export default function LeaderboardPage() {
                 <Trophy size={22} strokeWidth={2} className="text-warning" />
                 <span>Leaderboard</span>
               </h1>
-              <div className="small kb-muted">Top fans &bull; Demo Match</div>
+              <div className="small kb-muted">
+                {selectedMatch
+                  ? `${selectedMatch.teamA} vs ${selectedMatch.teamB}`
+                  : "Top fans across matches"}
+              </div>
             </div>
-            <Link
-              to="/match/demo"
-              className="btn kb-btn-primary btn-sm px-3 rounded-pill d-inline-flex align-items-center gap-1"
-            >
-              <span>Predict Now</span>
-              <ArrowRight size={14} strokeWidth={2} />
-            </Link>
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              {matches.length > 0 && (
+                <select
+                  aria-label="Select match leaderboard"
+                  className="form-select form-select-sm kb-input"
+                  style={{ width: "auto", maxWidth: 230 }}
+                  value={selectedMatchId}
+                  onChange={(e) => setSelectedMatchId(e.target.value)}
+                >
+                  {matches.map((m) => (
+                    <option key={m.matchId} value={m.matchId}>
+                      {m.teamA} vs {m.teamB} ({m.status.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <Link
+                to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
+                className="btn kb-btn-primary btn-sm px-3 rounded-pill d-inline-flex align-items-center gap-1"
+              >
+                <span>Predict Now</span>
+                <ArrowRight size={14} strokeWidth={2} />
+              </Link>
+            </div>
           </div>
 
           <ErrorMessage message={error} onDismiss={() => setError("")} />
@@ -156,7 +209,10 @@ export default function LeaderboardPage() {
                 <p className="small text-white-50 mb-3">
                   Top the Krikbuzz Live board.
                 </p>
-                <Link to="/match/demo" className="btn kb-btn-primary btn-sm px-4">
+                <Link
+                  to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
+                  className="btn kb-btn-primary btn-sm px-4"
+                >
                   Open Live Match
                 </Link>
               </div>

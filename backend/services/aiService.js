@@ -215,6 +215,20 @@ function buildFallbackAnswer(question, facts) {
     return `${facts.topScorer.name} is currently the top scorer with ${facts.topScorer.runs} runs off ${facts.topScorer.balls} balls.`;
   }
 
+  if (/\b(who is top|who's top|whos top|top player|top performer|leading)\b/.test(q) || q.trim() === "top") {
+    const parts = [];
+    if (facts.topScorer) {
+      parts.push(`Top scorer is ${facts.topScorer.name} (${facts.topScorer.runs} runs off ${facts.topScorer.balls} balls)`);
+    }
+    if (facts.topWicketTaker && facts.topWicketTaker.wickets > 0) {
+      parts.push(`top wicket-taker is ${facts.topWicketTaker.name} (${facts.topWicketTaker.wickets} wkt)`);
+    }
+    if (parts.length === 0) {
+      return "No player statistics are available yet for this match.";
+    }
+    return `${parts.join(", and ")}.`;
+  }
+
   if (q.includes("top wicket") || q.includes("most wickets") || q.includes("best bowler") || q.includes("leading wicket")) {
     if (!facts.topWicketTaker || facts.topWicketTaker.wickets === 0) {
       return "No wickets have been taken yet in this match.";
@@ -339,6 +353,106 @@ async function answerMatchQuestion(question, facts) {
   return { answer: buildFallbackAnswer(question, facts), source: "fallback" };
 }
 
+// D. AI Over Prediction Hint (grounded ONLY in recent overs & run rate from MongoDB)
+async function generatePredictionHint(facts, recentOvers) {
+  const avgRecent =
+    recentOvers.length > 0
+      ? recentOvers.reduce((s, o) => s + o.runs, 0) / recentOvers.length
+      : facts.runRate || 7;
+  const fallbackBucket = avgRecent <= 5.5 ? "0-5" : avgRecent <= 10.5 ? "6-10" : "11+";
+  const fallbackReason =
+    recentOvers.length > 0
+      ? `Recent overs averaged ${avgRecent.toFixed(1)} runs with RR ${facts.runRate}.`
+      : `Based on current run rate ${facts.runRate}, ${fallbackBucket} is the steady range.`;
+
+  const prompt = [
+    "You are Krikbuzz Live's cricket prediction helper.",
+    "Using ONLY the verified stats below, suggest ONE bucket from: 0-5, 6-10, 11+ for the next over.",
+    "Write ONE short reason (max 16 words). Never invent stats.",
+    'Reply ONLY with JSON: {"bucket": "6-10", "reason": "..."}',
+    `Stats: ${JSON.stringify({ runRate: facts.runRate, wickets: facts.wickets, overs: facts.overs, recentOvers })}`,
+  ].join("\n");
+
+  const aiReply = await callGemini(prompt);
+  if (aiReply) {
+    try {
+      const m = aiReply.match(/\{[\s\S]*\}/);
+      if (m) {
+        const parsed = JSON.parse(m[0]);
+        if (["0-5", "6-10", "11+"].includes(parsed.bucket) && typeof parsed.reason === "string") {
+          return { bucket: parsed.bucket, reason: parsed.reason.trim(), source: "gemini" };
+        }
+      }
+    } catch {
+      // Keep fallback below
+    }
+  }
+
+  return { bucket: fallbackBucket, reason: fallbackReason, source: "fallback" };
+}
+
+// E. AI Match Pulse (1 short tactical read on current momentum)
+async function generateMatchPulse(facts, momentum) {
+  const fallback = `${facts.battingTeam} are ${facts.runs}/${facts.wickets} (${facts.overs} ov, RR ${facts.runRate}) — momentum favors ${momentum.leader}.`;
+
+  const prompt = [
+    "You are Krikbuzz Live's match analyst.",
+    "Write ONE crisp tactical sentence (max 20 words) describing the match momentum using ONLY the JSON below.",
+    "Do NOT invent stats or predict final winners as facts.",
+    `Data: ${JSON.stringify({ battingTeam: facts.battingTeam, bowlingTeam: facts.bowlingTeam, runs: facts.runs, wickets: facts.wickets, overs: facts.overs, runRate: facts.runRate, momentum })}`,
+  ].join("\n");
+
+  const aiText = await callGemini(prompt);
+  if (aiText) {
+    return { pulse: aiText.replace(/^["']|["']$/g, "").trim(), source: "gemini" };
+  }
+  return { pulse: fallback, source: "fallback" };
+}
+
+// F. AI Fan Chat Recap (summarizes mood of latest chat messages)
+async function generateChatRecap(messages) {
+  if (!messages || messages.length === 0) {
+    return { recap: "Fan chat is quiet right now — start the conversation!", source: "fallback" };
+  }
+
+  const snippets = messages.slice(-20).map((m) => `${m.username}: ${m.text}`);
+  const prompt = [
+    "Summarize the mood and main talking point of these cricket fan chat messages in ONE short sentence (max 20 words).",
+    "Do not quote any abuse. Only summarize what fans actually wrote.",
+    snippets.join("\n"),
+  ].join("\n");
+
+  const aiText = await callGemini(prompt);
+  if (aiText) {
+    return { recap: aiText.replace(/^["']|["']$/g, "").trim(), source: "gemini" };
+  }
+  return {
+    recap: `${messages.length} recent fan messages reacting to the live match.`,
+    source: "fallback",
+  };
+}
+
+// G. AI Personal Coach Tip for the signed-in user's Dashboard
+async function generateCoachTip(userStats, matchFacts) {
+  const fallback =
+    userStats.scoredCount === 0
+      ? `Make your first prediction — current run rate is ${matchFacts.runRate} (${matchFacts.overs} ov).`
+      : `You have ${userStats.totalPoints} pts across ${userStats.scoredCount} scored overs. Watch the ${matchFacts.runRate} run rate before locking your next pick!`;
+
+  const prompt = [
+    "You are Krikbuzz Live's friendly prediction coach.",
+    "Give ONE short encouraging tip (max 20 words) using ONLY the user stats and live match stats below.",
+    "Never invent numbers.",
+    `Data: ${JSON.stringify({ userStats, runRate: matchFacts.runRate, wickets: matchFacts.wickets, overs: matchFacts.overs })}`,
+  ].join("\n");
+
+  const aiText = await callGemini(prompt);
+  if (aiText) {
+    return { tip: aiText.replace(/^["']|["']$/g, "").trim(), source: "gemini" };
+  }
+  return { tip: fallback, source: "fallback" };
+}
+
 module.exports = {
   generateBallCommentary,
   buildFallbackCommentary,
@@ -347,4 +461,8 @@ module.exports = {
   answerMatchQuestion,
   generateInningsSummary,
   buildFallbackInningsHighlights,
+  generatePredictionHint,
+  generateMatchPulse,
+  generateChatRecap,
+  generateCoachTip,
 };

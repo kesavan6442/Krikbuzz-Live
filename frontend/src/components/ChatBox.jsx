@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from "react";
 import { Link } from "react-router-dom";
+import { Sparkles } from "lucide-react";
 import api from "../services/api";
 import ErrorMessage from "./ErrorMessage";
 
@@ -7,11 +8,26 @@ export default function ChatBox({ matchId, messages, isAuthenticated }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [recap, setRecap] = useState("");
+  const [recapLoading, setRecapLoading] = useState(false);
   const endRef = useRef(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length]);
+
+  async function handleRecap() {
+    setRecapLoading(true);
+    setError("");
+    try {
+      const res = await api.get(`/matches/${matchId}/chat/ai-recap`);
+      setRecap(res.data.recap || "");
+    } catch {
+      setError("Could not generate chat recap.");
+    } finally {
+      setRecapLoading(false);
+    }
+  }
 
   async function handleSend(e) {
     e.preventDefault();
@@ -33,6 +49,27 @@ export default function ChatBox({ matchId, messages, isAuthenticated }) {
 
   return (
     <div>
+      <div className="d-flex justify-content-between align-items-center mb-2">
+        <span className="small kb-muted">AI moderated &bull; 5 msg / 10s</span>
+        <button
+          type="button"
+          className="btn btn-sm kb-btn-soft py-0 px-2 d-inline-flex align-items-center gap-1"
+          style={{ fontSize: "0.74rem" }}
+          onClick={handleRecap}
+          disabled={recapLoading}
+        >
+          <Sparkles size={12} strokeWidth={2.2} />
+          {recapLoading ? "..." : "AI Recap"}
+        </button>
+      </div>
+
+      {recap && (
+        <div className="kb-ai-bar px-3 py-2 mb-2 small d-flex align-items-start gap-2">
+          <Sparkles size={13} strokeWidth={2.2} className="text-primary flex-shrink-0 mt-1" />
+          <span>{recap}</span>
+        </div>
+      )}
+
       <div className="kb-chat-panel rounded-3 p-2 mb-3" aria-live="polite">
         {messages.length === 0 ? (
           <div className="text-center py-4 kb-muted small">No messages yet</div>

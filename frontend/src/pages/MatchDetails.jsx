@@ -1,11 +1,12 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams } from "react-router-dom";
-import { Sparkles } from "lucide-react";
+import { CheckCircle2, Sparkles, XCircle } from "lucide-react";
 import api from "../services/api";
 import { getSocket } from "../services/socket";
 import { useAuth } from "../context/AuthContext";
 import Scoreboard from "../components/Scoreboard";
 import BallCommentary from "../components/BallCommentary";
+import ScorecardTab from "../components/ScorecardTab";
 import PredictionCard from "../components/PredictionCard";
 import Leaderboard from "../components/Leaderboard";
 import ChatBox from "../components/ChatBox";
@@ -15,6 +16,7 @@ import ErrorMessage from "../components/ErrorMessage";
 
 const TABS = [
   { id: "feed", label: "Live Feed" },
+  { id: "scorecard", label: "Scorecard" },
   { id: "predictions", label: "Predictions" },
   { id: "leaderboard", label: "Leaderboard" },
   { id: "chat", label: "Chat" },
@@ -29,6 +31,9 @@ export default function MatchDetails() {
   const [activeTab, setActiveTab] = useState("feed");
   const [match, setMatch] = useState(null);
   const [balls, setBalls] = useState([]);
+  const [scorecard, setScorecard] = useState(null);
+  const [pulse, setPulse] = useState(null);
+  const [pulseLoading, setPulseLoading] = useState(false);
   const [leaderboard, setLeaderboard] = useState([]);
   const [chatMessages, setChatMessages] = useState([]);
   const [connected, setConnected] = useState(false);
@@ -36,15 +41,21 @@ export default function MatchDetails() {
   const [error, setError] = useState("");
   const [simulating, setSimulating] = useState(false);
   const [predictionRefresh, setPredictionRefresh] = useState(0);
+  const [predictionNotice, setPredictionNotice] = useState(null);
   const [summaries, setSummaries] = useState([]);
   const [alertsEnabled, setAlertsEnabled] = useState(false);
 
   const lastSeqRef = useRef(0);
   const alertsEnabledRef = useRef(false);
+  const currentUserIdRef = useRef(user?.id || null);
 
   useEffect(() => {
     alertsEnabledRef.current = alertsEnabled;
   }, [alertsEnabled]);
+
+  useEffect(() => {
+    currentUserIdRef.current = user?.id || null;
+  }, [user?.id]);
 
   async function handleToggleAlerts() {
     if (alertsEnabled) {
@@ -75,20 +86,51 @@ export default function MatchDetails() {
     }
   }, [matchId]);
 
+  const loadScorecard = useCallback(async () => {
+    try {
+      const res = await api.get(`/matches/${matchId}/scorecard`);
+      setScorecard(res.data);
+    } catch {
+      // Non-fatal UI refresh error
+    }
+  }, [matchId]);
+
+  async function handleLoadPulse() {
+    setPulseLoading(true);
+    try {
+      const res = await api.get(`/matches/${matchId}/ai-pulse`);
+      setPulse(res.data);
+    } catch {
+      setError("Could not load AI Match Pulse.");
+    } finally {
+      setPulseLoading(false);
+    }
+  }
+
   useEffect(() => {
     let active = true;
 
     async function loadInitialData() {
       setLoading(true);
       setError("");
+      // Clear previous match state immediately so switching matches never mixes data
+      setMatch(null);
+      setBalls([]);
+      setScorecard(null);
+      setPulse(null);
+      setLeaderboard([]);
+      setChatMessages([]);
+      setSummaries([]);
+      setPredictionNotice(null);
       lastSeqRef.current = 0;
 
       try {
-        const [matchRes, ballsRes, lbRes, chatRes] = await Promise.all([
+        const [matchRes, ballsRes, lbRes, chatRes, scRes] = await Promise.all([
           api.get(`/matches/${matchId}`),
           api.get(`/matches/${matchId}/balls?since=0`),
           api.get(`/matches/${matchId}/leaderboard`),
           api.get(`/matches/${matchId}/chat`),
+          api.get(`/matches/${matchId}/scorecard`),
         ]);
 
         if (!active) return;
@@ -103,6 +145,7 @@ export default function MatchDetails() {
         setBalls(fetchedBalls);
         setLeaderboard(lbRes.data.leaderboard || []);
         setChatMessages(chatRes.data.messages || []);
+        setScorecard(scRes.data || null);
       } catch (err) {
         if (!active) return;
         setError(err.response?.data?.error || "Failed to load match.");
@@ -157,6 +200,13 @@ export default function MatchDetails() {
                 legalBalls: msg.data.score.legalBalls,
                 overs: msg.data.score.overs,
                 runRate: msg.data.score.runRate,
+                firstInningsScore:
+                  msg.data.score.firstInningsScore ?? prev.firstInningsScore,
+                target: msg.data.score.target ?? prev.target,
+                runsRequired: msg.data.score.runsRequired ?? prev.runsRequired,
+                ballsRemaining: msg.data.score.ballsRemaining ?? prev.ballsRemaining,
+                requiredRunRate:
+                  msg.data.score.requiredRunRate ?? prev.requiredRunRate,
                 latestBall: ballItem,
               }
             : prev
@@ -172,9 +222,12 @@ export default function MatchDetails() {
       ) {
         new Notification("WICKET! - Krikbuzz Live", {
           body: msg.data.commentary || `${msg.data.batsman} is out!`,
+          icon: "/krikbuzz-logo.jpg",
           tag: `wicket-${msg.seq}`,
         });
       }
+
+      loadScorecard();
 
       if (msg.data?.score && msg.data.score.legalBalls % 6 === 0) {
         loadLeaderboard();
@@ -183,11 +236,14 @@ export default function MatchDetails() {
     }
 
     function handleMatchUpdate(updatedMatch) {
-      if (updatedMatch) setMatch(updatedMatch);
+      if (updatedMatch && updatedMatch.matchId === matchId) {
+        setMatch(updatedMatch);
+      }
     }
 
     function handleCommentary(payload) {
       if (!payload || typeof payload.seq !== "number") return;
+      if (payload.matchId && payload.matchId !== matchId) return;
       const newText = payload.data?.commentary;
       if (!newText) return;
       setBalls((prev) =>
@@ -197,6 +253,7 @@ export default function MatchDetails() {
 
     function handleChat(chatMsg) {
       if (!chatMsg || !chatMsg.id) return;
+      if (chatMsg.matchId && chatMsg.matchId !== matchId) return;
       setChatMessages((prev) => {
         if (prev.some((m) => m.id === chatMsg.id)) return prev;
         return [...prev, chatMsg];
@@ -205,7 +262,19 @@ export default function MatchDetails() {
 
     function handleInningsSummary(summary) {
       if (!summary || !Array.isArray(summary.highlights)) return;
+      if (summary.matchId && summary.matchId !== matchId) return;
       setSummaries((prev) => [summary, ...prev].slice(0, 4));
+    }
+
+    // Live prediction outcome toast so users instantly see Won (+10) / Close (+3) / Missed (0)
+    function handlePredictionResult(result) {
+      if (!result) return;
+      if (result.matchId && result.matchId !== matchId) return;
+      loadLeaderboard();
+      if (currentUserIdRef.current && result.userId === currentUserIdRef.current) {
+        setPredictionNotice(result);
+        setPredictionRefresh((n) => n + 1);
+      }
     }
 
     socket.on("connect", handleConnect);
@@ -215,6 +284,7 @@ export default function MatchDetails() {
     socket.on("commentary", handleCommentary);
     socket.on("chat", handleChat);
     socket.on("inningsSummary", handleInningsSummary);
+    socket.on("predictionResult", handlePredictionResult);
 
     if (socket.connected) handleConnect();
 
@@ -227,8 +297,9 @@ export default function MatchDetails() {
       socket.off("commentary", handleCommentary);
       socket.off("chat", handleChat);
       socket.off("inningsSummary", handleInningsSummary);
+      socket.off("predictionResult", handlePredictionResult);
     };
-  }, [loading, matchId, loadLeaderboard, Boolean(match)]);
+  }, [loading, matchId, loadLeaderboard, loadScorecard, Boolean(match)]);
 
   async function handleSimulateBall() {
     setSimulating(true);
@@ -263,9 +334,55 @@ export default function MatchDetails() {
     );
   }
 
+  // Compute current over ball strip for the Scoreboard
+  const currentOverNumber = match ? Math.floor((match.legalBalls || 0) / 6) + 1 : 1;
+  const thisOverBalls = balls.filter(
+    (b) =>
+      match &&
+      b.innings === match.innings &&
+      b.over === currentOverNumber &&
+      !(match.inningsStartSeq > 0 && b.seq <= match.inningsStartSeq)
+  );
+
   return (
     <div className="container py-4">
       <ErrorMessage message={error} onDismiss={() => setError("")} />
+
+      {/* Live Prediction Result Banner */}
+      {predictionNotice && (
+        <div
+          className={`alert d-flex align-items-center justify-content-between py-2 px-3 small mb-3 shadow-sm ${
+            predictionNotice.outcome === "exact"
+              ? "alert-success"
+              : predictionNotice.outcome === "adjacent"
+              ? "alert-primary"
+              : "alert-secondary"
+          }`}
+          role="status"
+          aria-live="polite"
+        >
+          <span className="d-inline-flex align-items-center gap-2 fw-semibold">
+            {predictionNotice.points > 0 ? (
+              <CheckCircle2 size={18} strokeWidth={2.2} />
+            ) : (
+              <XCircle size={18} strokeWidth={2.2} />
+            )}
+            <span>
+              {predictionNotice.outcome === "exact"
+                ? `You won! Over ${predictionNotice.over} had ${predictionNotice.actualRuns} runs (pick ${predictionNotice.bucket}) — +10 pts!`
+                : predictionNotice.outcome === "adjacent"
+                ? `Close! Over ${predictionNotice.over} had ${predictionNotice.actualRuns} runs (pick ${predictionNotice.bucket}) — +3 pts!`
+                : `Missed! Over ${predictionNotice.over} had ${predictionNotice.actualRuns} runs (pick ${predictionNotice.bucket}) — 0 pts.`}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="btn-close btn-sm"
+            aria-label="Dismiss prediction result"
+            onClick={() => setPredictionNotice(null)}
+          />
+        </div>
+      )}
 
       <div className="row g-4">
         <div className="col-lg-8 d-flex flex-column gap-3">
@@ -277,17 +394,38 @@ export default function MatchDetails() {
             onSimulateBall={handleSimulateBall}
             alertsEnabled={alertsEnabled}
             onToggleAlerts={handleToggleAlerts}
+            thisOverBalls={thisOverBalls}
+            momentum={scorecard?.momentum || null}
           />
+
+          {/* AI Match Pulse */}
+          <div className="kb-ai-bar px-3 py-2 d-flex flex-wrap align-items-center justify-content-between gap-2 small">
+            <span className="d-inline-flex align-items-center gap-2">
+              <Sparkles size={14} strokeWidth={2.2} className="text-primary flex-shrink-0" />
+              <span>
+                {pulse?.pulse || "Tap AI Pulse for a live tactical read of this match."}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm kb-btn-soft py-0 px-2"
+              style={{ fontSize: "0.74rem" }}
+              onClick={handleLoadPulse}
+              disabled={pulseLoading}
+            >
+              {pulseLoading ? "..." : pulse ? "Refresh Pulse" : "AI Pulse"}
+            </button>
+          </div>
 
           {summaries.length > 0 && (
             <div className="kb-card p-3">
-              <div className="d-flex align-items-center justify-content-between mb-2">
+              <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
                 <span className="small fw-bold text-primary d-inline-flex align-items-center gap-1">
                   <Sparkles size={15} strokeWidth={2} />
                   Innings Summary &bull; {summaries[0].team} ({summaries[0].score} in {summaries[0].overs} ov)
                 </span>
-                <span className="badge bg-light text-secondary border text-uppercase">
-                  {summaries[0].source}
+                <span className="badge bg-primary-subtle text-primary rounded-pill px-2 py-1">
+                  Match Highlights
                 </span>
               </div>
               <ul className="mb-0 ps-3 small text-dark">
@@ -317,6 +455,13 @@ export default function MatchDetails() {
             </div>
 
             {activeTab === "feed" && <BallCommentary balls={balls} />}
+            {activeTab === "scorecard" && (
+              <ScorecardTab
+                scorecard={scorecard}
+                battingTeam={match.battingTeam}
+                bowlingTeam={match.bowlingTeam}
+              />
+            )}
             {activeTab === "predictions" && (
               <PredictionCard
                 match={match}

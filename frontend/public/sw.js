@@ -1,6 +1,6 @@
 // Krikbuzz Live Service Worker (Bonus: Offline PWA for the scorecard)
 const CACHE_NAME = "krikbuzz-live-v1";
-const APP_SHELL = ["/", "/index.html", "/manifest.json", "/hero-stadium-light.jpg"];
+const APP_SHELL = ["/", "/index.html", "/manifest.json", "/krikbuzz-logo.jpg", "/hero-stadium-light.jpg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -1,7 +1,15 @@
 const Match = require("../models/Match");
 const Ball = require("../models/Ball");
+const Chat = require("../models/Chat");
+const Prediction = require("../models/Prediction");
 const { formatOvers, isLegalDelivery } = require("./ballController");
-const { answerMatchQuestion } = require("../services/aiService");
+const {
+  answerMatchQuestion,
+  generatePredictionHint,
+  generateMatchPulse,
+  generateChatRecap,
+  generateCoachTip,
+} = require("../services/aiService");
 
 // Computes accurate match facts directly from MongoDB deliveries.
 // MongoDB and backend calculations are the SINGLE source of truth — never the AI.
@@ -72,6 +80,29 @@ function computeMatchFacts(match, balls) {
     commentary: b.commentary,
   }));
 
+  const battersAll = Object.values(battingStats).map((b) => ({
+    ...b,
+    strikeRate: b.balls > 0 ? Number(((b.runs * 100) / b.balls).toFixed(1)) : 0,
+  })).sort((a, b) => b.runs - a.runs);
+
+  const bowlersAll = Object.values(bowlingStats).map((bw) => ({
+    ...bw,
+    overs: formatOvers(bw.legalBalls),
+    economy: bw.legalBalls > 0 ? Number(((bw.runsConceded * 6) / bw.legalBalls).toFixed(2)) : 0,
+  })).sort((a, b) => b.wickets - a.wickets || a.runsConceded - b.runsConceded);
+
+  // Over-by-over summary for Manhattan bar chart & AI prediction hint
+  const overMap = {};
+  for (const b of currentInningsBalls) {
+    if (!overMap[b.over]) {
+      overMap[b.over] = { over: b.over, runs: 0, wickets: 0, legalBalls: 0 };
+    }
+    overMap[b.over].runs += (Number(b.runs) || 0) + (Number(b.extras) || 0);
+    if (b.isWicket) overMap[b.over].wickets += 1;
+    if (isLegalDelivery(b.extraType)) overMap[b.over].legalBalls += 1;
+  }
+  const overSummaries = Object.values(overMap).sort((a, b) => a.over - b.over);
+
   return {
     matchId: match.matchId,
     name: match.name,
@@ -87,13 +118,129 @@ function computeMatchFacts(match, balls) {
     overs: formatOvers(match.legalBalls),
     runRate: match.runRate,
     totalDeliveriesRecorded: currentInningsBalls.length,
-    topScorer: batters[0] || null,
-    batters: batters.slice(0, 5),
-    topWicketTaker: bowlers[0] || null,
-    bowlers: bowlers.slice(0, 5),
+    topScorer: battersAll[0] || null,
+    batters: battersAll.slice(0, 5),
+    allBatters: battersAll,
+    topWicketTaker: bowlersAll[0] || null,
+    bowlers: bowlersAll.slice(0, 5),
+    allBowlers: bowlersAll,
+    overSummaries,
     extras,
     recentBalls,
   };
+}
+
+// Deterministic momentum score (0..100 batting edge) from live MongoDB facts
+function computeMomentum(facts) {
+  const rrFactor = Math.min(25, Math.max(-20, (Number(facts.runRate || 0) - 7.5) * 6));
+  const wicketFactor = Math.max(-25, (3 - Number(facts.wickets || 0)) * 5);
+  const battingPct = Math.round(Math.min(88, Math.max(12, 50 + rrFactor + wicketFactor)));
+  const bowlingPct = 100 - battingPct;
+  const leader =
+    battingPct > 55 ? facts.battingTeam : bowlingPct > 55 ? facts.bowlingTeam : "Even contest";
+  return { battingPct, bowlingPct, leader };
+}
+
+// GET /api/matches/:id/scorecard (full live batting, bowling, and over-by-over stats)
+async function getMatchScorecard(req, res) {
+  try {
+    const match = await Match.findOne({ matchId: req.params.id }).lean();
+    if (!match) return res.status(404).json({ error: "Match not found" });
+
+    const balls = await Ball.find({ matchId: req.params.id }).sort({ seq: 1 }).lean();
+    const facts = computeMatchFacts(match, balls);
+    const momentum = computeMomentum(facts);
+
+    return res.status(200).json({
+      batters: facts.allBatters,
+      bowlers: facts.allBowlers,
+      extras: facts.extras,
+      overSummaries: facts.overSummaries,
+      momentum,
+    });
+  } catch (error) {
+    console.error("getMatchScorecard error:", error.message);
+    return res.status(500).json({ error: "Failed to load scorecard" });
+  }
+}
+
+// GET /api/matches/:id/ai-prediction-hint
+async function getPredictionHint(req, res) {
+  try {
+    const match = await Match.findOne({ matchId: req.params.id }).lean();
+    if (!match) return res.status(404).json({ error: "Match not found" });
+
+    const balls = await Ball.find({ matchId: req.params.id }).sort({ seq: 1 }).lean();
+    const facts = computeMatchFacts(match, balls);
+    const recentOvers = facts.overSummaries.slice(-4);
+    const hint = await generatePredictionHint(facts, recentOvers);
+    return res.status(200).json(hint);
+  } catch (error) {
+    console.error("getPredictionHint error:", error.message);
+    return res.status(500).json({ error: "Failed to generate prediction hint" });
+  }
+}
+
+// GET /api/matches/:id/ai-pulse
+async function getMatchPulse(req, res) {
+  try {
+    const match = await Match.findOne({ matchId: req.params.id }).lean();
+    if (!match) return res.status(404).json({ error: "Match not found" });
+
+    const balls = await Ball.find({ matchId: req.params.id }).sort({ seq: 1 }).lean();
+    const facts = computeMatchFacts(match, balls);
+    const momentum = computeMomentum(facts);
+    const pulse = await generateMatchPulse(facts, momentum);
+    return res.status(200).json({ ...pulse, momentum });
+  } catch (error) {
+    console.error("getMatchPulse error:", error.message);
+    return res.status(500).json({ error: "Failed to generate match pulse" });
+  }
+}
+
+// GET /api/matches/:id/chat/ai-recap
+async function getChatRecap(req, res) {
+  try {
+    const matchExists = await Match.exists({ matchId: req.params.id });
+    if (!matchExists) return res.status(404).json({ error: "Match not found" });
+
+    const messages = await Chat.find({ matchId: req.params.id })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .lean();
+    messages.reverse();
+    const recap = await generateChatRecap(messages);
+    return res.status(200).json(recap);
+  } catch (error) {
+    console.error("getChatRecap error:", error.message);
+    return res.status(500).json({ error: "Failed to generate chat recap" });
+  }
+}
+
+// GET /api/matches/:id/ai-coach (requires auth)
+async function getCoachTip(req, res) {
+  try {
+    const match = await Match.findOne({ matchId: req.params.id }).lean();
+    if (!match) return res.status(404).json({ error: "Match not found" });
+
+    const [balls, preds] = await Promise.all([
+      Ball.find({ matchId: req.params.id }).sort({ seq: 1 }).lean(),
+      Prediction.find({ matchId: req.params.id, userId: req.user.id }).lean(),
+    ]);
+    const facts = computeMatchFacts(match, balls);
+    const scored = preds.filter((p) => p.status === "scored");
+    const userStats = {
+      totalPoints: preds.reduce((s, p) => s + (p.points || 0), 0),
+      predictionsCount: preds.length,
+      scoredCount: scored.length,
+      exactHits: scored.filter((p) => p.points === 10).length,
+    };
+    const tip = await generateCoachTip(userStats, facts);
+    return res.status(200).json(tip);
+  } catch (error) {
+    console.error("getCoachTip error:", error.message);
+    return res.status(500).json({ error: "Failed to generate coach tip" });
+  }
 }
 
 // POST /api/matches/:id/ask
@@ -130,4 +277,12 @@ async function askMatch(req, res) {
   }
 }
 
-module.exports = { askMatch, computeMatchFacts };
+module.exports = {
+  askMatch,
+  computeMatchFacts,
+  getMatchScorecard,
+  getPredictionHint,
+  getMatchPulse,
+  getChatRecap,
+  getCoachTip,
+};

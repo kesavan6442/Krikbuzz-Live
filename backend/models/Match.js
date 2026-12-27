@@ -33,6 +33,22 @@ const matchSchema = new mongoose.Schema({
     default: "Krikbuzz Stadium",
     trim: true,
   },
+  format: {
+    type: String,
+    enum: ["T20", "ODI", "Test"],
+    default: "T20",
+  },
+  // Used for upcoming match schedules (null when live without scheduled time)
+  startTime: {
+    type: Date,
+    default: null,
+  },
+  // Populated when a match completes (e.g. "India XI won by 12 runs")
+  result: {
+    type: String,
+    default: "",
+    trim: true,
+  },
   totalOvers: {
     type: Number,
     default: 20,
@@ -91,6 +107,17 @@ const matchSchema = new mongoose.Schema({
   cycle: {
     type: Number,
     default: 1,
+    min: 1,
+  },
+  // Stored when Innings 1 finishes so Innings 2 chase metrics are always real and consistent
+  firstInningsScore: {
+    type: Number,
+    default: null,
+    min: 0,
+  },
+  target: {
+    type: Number,
+    default: null,
     min: 1,
   },
   // Stores recent AI-generated innings summaries (3 highlights each)

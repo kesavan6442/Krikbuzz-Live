@@ -1,8 +1,44 @@
 const Match = require("../models/Match");
 const { formatOvers } = require("./ballController");
 
+// Pure helper: derives live chase metrics from stored MongoDB match fields.
+function computeChaseStats(matchDoc) {
+  const isChase = matchDoc.innings === 2 && Number.isFinite(matchDoc.target) && matchDoc.target > 0;
+  if (!isChase) {
+    return {
+      firstInningsScore: null,
+      target: null,
+      runsRequired: null,
+      ballsRemaining: null,
+      requiredRunRate: null,
+    };
+  }
+
+  const totalBalls = (Number(matchDoc.totalOvers) || 20) * 6;
+  const ballsRemaining = Math.max(0, totalBalls - (Number(matchDoc.legalBalls) || 0));
+  const runsRequired = Math.max(0, matchDoc.target - (Number(matchDoc.runs) || 0));
+  const requiredRunRate =
+    runsRequired === 0
+      ? 0
+      : ballsRemaining > 0
+      ? Number(((runsRequired * 6) / ballsRemaining).toFixed(2))
+      : null;
+
+  return {
+    firstInningsScore: Number.isFinite(matchDoc.firstInningsScore)
+      ? matchDoc.firstInningsScore
+      : matchDoc.target - 1,
+    target: matchDoc.target,
+    runsRequired,
+    ballsRemaining,
+    requiredRunRate,
+  };
+}
+
 // Formats a Match document into a clean API response with cricket overs notation (e.g. "10.3")
 function formatMatchResponse(matchDoc) {
+  const chase = computeChaseStats(matchDoc);
+
   return {
     id: matchDoc.matchId,
     matchId: matchDoc.matchId,
@@ -11,6 +47,9 @@ function formatMatchResponse(matchDoc) {
     teamB: matchDoc.teamB,
     status: matchDoc.status,
     venue: matchDoc.venue,
+    format: matchDoc.format || "T20",
+    startTime: matchDoc.startTime || null,
+    result: matchDoc.result || "",
     totalOvers: matchDoc.totalOvers,
     innings: matchDoc.innings,
     battingTeam: matchDoc.battingTeam,
@@ -20,6 +59,7 @@ function formatMatchResponse(matchDoc) {
     legalBalls: matchDoc.legalBalls,
     overs: formatOvers(matchDoc.legalBalls),
     runRate: matchDoc.runRate,
+    ...chase,
     nextSeq: matchDoc.nextSeq,
     cycle: matchDoc.cycle || 1,
     latestBall: matchDoc.latestBall || null,
@@ -60,6 +100,7 @@ async function getMatchById(req, res) {
 }
 
 module.exports = {
+  computeChaseStats,
   formatMatchResponse,
   getMatches,
   getMatchById,

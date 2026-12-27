@@ -41,6 +41,12 @@ export default function Login() {
 
         <div className="row align-items-center w-100 position-relative g-4" style={{ zIndex: 2 }}>
           <div className="col-lg-6 text-center text-lg-start">
+            <img
+              src="/krikbuzz-logo.jpg"
+              alt="Krikbuzz Live logo"
+              className="rounded-4 shadow mb-3"
+              style={{ width: 88, height: 88, objectFit: "cover" }}
+            />
             <h1 className="display-5 fw-bold mb-2 text-dark">
               Krikbuzz <span className="kb-brand-live">Live</span>
             </h1>

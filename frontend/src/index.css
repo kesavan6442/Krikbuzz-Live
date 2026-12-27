@@ -20,6 +20,7 @@ body {
   color: var(--kb-text);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   min-height: 100vh;
+  overflow-x: hidden;
 }
 
 /* Brand */
@@ -90,6 +91,38 @@ body {
   border-radius: 1rem;
   color: var(--kb-text);
   box-shadow: 0 8px 26px rgba(15, 42, 85, 0.06);
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+a.kb-card:hover {
+  border-color: #b7d3fc;
+  box-shadow: 0 12px 30px rgba(13, 102, 242, 0.12);
+}
+
+.kb-chase-strip {
+  background: linear-gradient(90deg, #edf4ff 0%, #f5f9ff 100%);
+  border: 1px solid #cfe0fb;
+  border-radius: 0.7rem;
+}
+
+.kb-latest-ball-row {
+  background-color: #f0f6ff;
+  border-left: 3px solid var(--kb-blue);
+}
+
+@keyframes kb-ball-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kb-ball-enter {
+  animation: kb-ball-in 0.25s ease-out;
 }
 
 .kb-muted {
@@ -566,4 +599,126 @@ body {
 
 .kb-border-bottom {
   border-bottom: 1px solid #edf2fa;
+}
+
+/* Decorative Layered Blue Bottom Wave */
+.kb-bottom-wave {
+  width: 100%;
+  line-height: 0;
+  margin-top: 1.5rem;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.kb-bottom-wave svg {
+  display: block;
+  width: 100%;
+  height: 76px;
+}
+
+/* Accent underline for "Live!" in hero */
+.kb-live-underline {
+  text-decoration: underline;
+  text-decoration-color: var(--kb-blue);
+  text-decoration-thickness: 3px;
+  text-underline-offset: 5px;
+}
+
+/* Mobile-First Responsive Polish */
+@media (max-width: 576px) {
+  .kb-hero {
+    min-height: 0;
+    border-radius: 1rem;
+  }
+
+  .kb-hero-img {
+    object-position: 82% top;
+    opacity: 0.86;
+  }
+
+  .kb-hero-overlay {
+    background: linear-gradient(
+      180deg,
+      rgba(242, 248, 255, 0.9) 0%,
+      rgba(240, 247, 255, 0.72) 52%,
+      rgba(241, 246, 252, 0.96) 100%
+    );
+  }
+
+  .kb-hero h1.display-4 {
+    font-size: 2.2rem;
+  }
+
+  .kb-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .kb-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .kb-tab-btn {
+    white-space: nowrap;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.84rem;
+  }
+
+  .kb-bottom-wave svg {
+    height: 54px;
+  }
+
+  .kb-score-big {
+    font-size: 1.85rem;
+  }
+}
+
+/* Fixed Mobile/Tablet Bottom Navigation Bar */
+.kb-mobile-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 1030;
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(10px);
+  border-top: 1px solid var(--kb-border);
+  box-shadow: 0 -6px 20px rgba(15, 42, 85, 0.08);
+  padding: 0.45rem 0.25rem calc(0.45rem + env(safe-area-inset-bottom));
+}
+
+.kb-mobile-nav-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.18rem;
+  text-decoration: none;
+  color: #5b708f;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.3rem 0.25rem;
+  border-radius: 0.65rem;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.kb-mobile-nav-item:hover {
+  color: var(--kb-blue);
+}
+
+.kb-mobile-nav-item.active {
+  color: var(--kb-blue);
+  background-color: var(--kb-blue-soft);
+}
+
+@media (max-width: 991.98px) {
+  body {
+    padding-bottom: 72px;
+  }
 }

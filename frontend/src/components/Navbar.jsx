@@ -1,6 +1,5 @@
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
-  Activity,
   Home,
   LayoutDashboard,
   LogOut,
@@ -22,13 +21,12 @@ export default function Navbar() {
     <nav className="navbar navbar-expand-md navbar-light kb-navbar sticky-top">
       <div className="container py-1">
         <Link className="navbar-brand fw-bold d-flex align-items-center gap-2 fs-5 text-dark" to="/">
-          <span
-            className="d-inline-flex align-items-center justify-content-center rounded-3 bg-primary text-white"
-            style={{ width: 32, height: 32 }}
-            aria-hidden="true"
-          >
-            <Activity size={18} strokeWidth={2.4} />
-          </span>
+          <img
+            src="/krikbuzz-logo.jpg"
+            alt="Krikbuzz Live logo"
+            className="rounded-3 shadow-sm"
+            style={{ width: 34, height: 34, objectFit: "cover" }}
+          />
           <span>
             Krikbuzz <span className="kb-brand-live">Live</span>
           </span>
@@ -55,10 +53,10 @@ export default function Navbar() {
               </NavLink>
             </li>
             <li className="nav-item">
-              <NavLink className="nav-link kb-nav-link d-inline-flex align-items-center gap-1" to="/match/demo">
+              <a className="nav-link kb-nav-link d-inline-flex align-items-center gap-1" href="/#matches">
                 <Radio size={16} strokeWidth={2} />
                 <span>Matches</span>
-              </NavLink>
+              </a>
             </li>
             <li className="nav-item">
               <NavLink className="nav-link kb-nav-link d-inline-flex align-items-center gap-1" to="/leaderboard">

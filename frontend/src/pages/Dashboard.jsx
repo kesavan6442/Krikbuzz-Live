@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Play,
   Radio,
+  Sparkles,
   Trophy,
 } from "lucide-react";
 import api from "../services/api";
@@ -21,33 +22,65 @@ export default function Dashboard() {
   const { user, isAuthenticated, isAdmin, checkingAuth, logout } = useAuth();
   const navigate = useNavigate();
 
+  const [matches, setMatches] = useState([]);
+  const [selectedMatchId, setSelectedMatchId] = useState("");
   const [predictions, setPredictions] = useState([]);
   const [match, setMatch] = useState(null);
   const [leaderboard, setLeaderboard] = useState([]);
   const [chatCount, setChatCount] = useState(0);
+  const [coachTip, setCoachTip] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [simMessage, setSimMessage] = useState("");
   const [simulating, setSimulating] = useState(false);
 
+  // Load actual match list first (no hardcoded "demo" dependency)
   useEffect(() => {
     if (!isAuthenticated) {
       setLoading(false);
       return;
     }
 
-    async function loadDashboard() {
+    async function loadMatches() {
       try {
-        const [predRes, matchRes, lbRes, chatRes] = await Promise.all([
-          api.get("/matches/demo/predictions/me"),
-          api.get("/matches/demo"),
-          api.get("/matches/demo/leaderboard"),
-          api.get("/matches/demo/chat"),
+        const res = await api.get("/matches");
+        const list = res.data.matches || [];
+        setMatches(list);
+        if (list.length > 0) {
+          const preferred = list.find((m) => m.status === "live") || list[0];
+          setSelectedMatchId((prev) => prev || preferred.matchId);
+        } else {
+          setLoading(false);
+        }
+      } catch (err) {
+        setError(err.response?.data?.error || "Could not load matches.");
+        setLoading(false);
+      }
+    }
+
+    loadMatches();
+  }, [isAuthenticated]);
+
+  // Load user stats & preview for the selected match
+  useEffect(() => {
+    if (!isAuthenticated || !selectedMatchId) return;
+
+    async function loadMatchStats() {
+      setLoading(true);
+      setError("");
+      try {
+        const [predRes, matchRes, lbRes, chatRes, coachRes] = await Promise.all([
+          api.get(`/matches/${selectedMatchId}/predictions/me`),
+          api.get(`/matches/${selectedMatchId}`),
+          api.get(`/matches/${selectedMatchId}/leaderboard`),
+          api.get(`/matches/${selectedMatchId}/chat`),
+          api.get(`/matches/${selectedMatchId}/ai-coach`).catch(() => ({ data: null })),
         ]);
 
         setPredictions(predRes.data.predictions || []);
         setMatch(matchRes.data.match || null);
         setLeaderboard(lbRes.data.leaderboard || []);
+        setCoachTip(coachRes?.data || null);
         const myMsgs = (chatRes.data.messages || []).filter(
           (m) => m.userId === user.id
         );
@@ -59,21 +92,23 @@ export default function Dashboard() {
       }
     }
 
-    loadDashboard();
-  }, [isAuthenticated, user?.id]);
+    loadMatchStats();
+  }, [isAuthenticated, selectedMatchId, user?.id]);
 
   if (checkingAuth) return <Loading />;
   if (!isAuthenticated) return <Navigate to="/login" replace />;
 
+  const liveCount = matches.filter((m) => m.status === "live").length;
   const totalPoints = predictions.reduce((sum, p) => sum + (p.points || 0), 0);
   const myRow = leaderboard.find((r) => r.userId === user.id);
 
   async function handleAdminSimulate() {
+    if (!selectedMatchId) return;
     setSimulating(true);
     setSimMessage("");
     setError("");
     try {
-      const res = await api.post("/matches/demo/simulate");
+      const res = await api.post(`/matches/${selectedMatchId}/simulate`);
       const ball = res.data.ball;
       setMatch(res.data.match);
       setSimMessage(`Ball #${ball.seq}: ${ball.commentary}`);
@@ -92,13 +127,16 @@ export default function Dashboard() {
   return (
     <div className="container py-4">
       <div className="row g-4">
-        <div className="col-lg-3">
+        <div className="col-lg-3 d-none d-lg-block">
           <aside className="kb-sidebar p-3 d-flex flex-column gap-2 h-100">
             <NavLink to="/dashboard" className="kb-side-link">
               <LayoutDashboard size={18} strokeWidth={2} />
               <span>Dashboard</span>
             </NavLink>
-            <NavLink to="/match/demo" className="kb-side-link">
+            <NavLink
+              to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
+              className="kb-side-link"
+            >
               <Radio size={18} strokeWidth={2} />
               <span>Live Match</span>
             </NavLink>
@@ -129,8 +167,23 @@ export default function Dashboard() {
               </div>
             </div>
 
-            <div className="d-flex align-items-center gap-2">
-              {isAdmin && (
+            <div className="d-flex flex-wrap align-items-center gap-2">
+              {matches.length > 0 && (
+                <select
+                  aria-label="Select match"
+                  className="form-select form-select-sm kb-input"
+                  style={{ width: "auto", maxWidth: 220 }}
+                  value={selectedMatchId}
+                  onChange={(e) => setSelectedMatchId(e.target.value)}
+                >
+                  {matches.map((m) => (
+                    <option key={m.matchId} value={m.matchId}>
+                      {m.teamA} vs {m.teamB} ({m.status.toUpperCase()})
+                    </option>
+                  ))}
+                </select>
+              )}
+              {isAdmin && match && match.status !== "completed" && (
                 <button
                   type="button"
                   className="btn kb-btn-primary btn-sm"
@@ -157,11 +210,20 @@ export default function Dashboard() {
             <div className="alert alert-success py-2 px-3 small mb-0">{simMessage}</div>
           )}
 
+          {coachTip?.tip && (
+            <div className="kb-ai-bar px-3 py-2 small d-flex align-items-center gap-2">
+              <Sparkles size={15} strokeWidth={2.2} className="text-primary flex-shrink-0" />
+              <span>
+                <strong>AI Coach:</strong> {coachTip.tip}
+              </span>
+            </div>
+          )}
+
           <div className="row g-3">
             <div className="col-6 col-md-3">
               <div className="p-3 kb-kpi-card kb-kpi-blue h-100">
                 <div className="small opacity-75 fw-semibold">Live Matches</div>
-                <div className="h2 fw-bold mb-0">{match ? 1 : 0}</div>
+                <div className="h2 fw-bold mb-0">{liveCount}</div>
                 <span className="kb-kpi-watermark" aria-hidden="true">
                   <Play size={34} strokeWidth={2} />
                 </span>
@@ -248,23 +310,35 @@ export default function Dashboard() {
               <div className="kb-card p-3 h-100 d-flex flex-column justify-content-between">
                 <div>
                   <div className="d-flex justify-content-between align-items-center mb-2">
-                    <span className="small fw-bold text-dark">Live Match Preview</span>
-                    <span className="badge kb-live-outline px-2 py-1">LIVE</span>
+                    <span className="small fw-bold text-dark">Match Preview</span>
+                    <span className="badge kb-live-outline px-2 py-1 text-uppercase">
+                      {match?.status || "—"}
+                    </span>
                   </div>
-                  {match && (
+                  {match ? (
                     <div className="py-2">
                       <div className="fw-bold text-dark">
                         {match.teamA} vs {match.teamB}
                       </div>
                       <div className="h3 fw-bold text-primary mb-0">
-                        {match.runs}/{match.wickets}
+                        {match.status === "upcoming"
+                          ? "Upcoming"
+                          : `${match.runs}/${match.wickets}`}
                       </div>
-                      <div className="small kb-muted">({match.overs} ov)</div>
+                      <div className="small kb-muted">
+                        {match.status === "completed" && match.result
+                          ? match.result
+                          : match.status === "upcoming"
+                          ? match.venue
+                          : `(${match.overs} ov)`}
+                      </div>
                     </div>
+                  ) : (
+                    <div className="small kb-muted py-3">Select a match</div>
                   )}
                 </div>
                 <Link
-                  to="/match/demo"
+                  to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
                   className="btn kb-btn-soft btn-sm w-100 mt-3 d-inline-flex align-items-center justify-content-center gap-1"
                 >
                   <span>View Match</span>

@@ -19,6 +19,7 @@ const {
   runFallbackModeration,
   buildFallbackInningsHighlights,
 } = require("../services/aiService");
+const { computeChaseStats } = require("../controllers/matchController");
 
 test("formatOvers uses cricket notation (not decimal division)", () => {
   assert.equal(formatOvers(0), "0.0");
@@ -150,4 +151,34 @@ test("buildFallbackInningsHighlights returns exactly 3 grounded highlights", () 
   assert.ok(highlights[0].includes("165/6"));
   assert.ok(highlights[1].includes("A. Sharma"));
   assert.ok(highlights[2].includes("M. Starc"));
+});
+
+test("computeChaseStats computes target, runsRequired, ballsRemaining, and requiredRunRate", () => {
+  const inn1 = computeChaseStats({ innings: 1, totalOvers: 20, runs: 50, legalBalls: 30, target: null });
+  assert.equal(inn1.target, null);
+  assert.equal(inn1.requiredRunRate, null);
+
+  const chase = computeChaseStats({
+    innings: 2,
+    totalOvers: 20,
+    firstInningsScore: 160,
+    target: 161,
+    runs: 101,
+    legalBalls: 90,
+  });
+  assert.equal(chase.target, 161);
+  assert.equal(chase.runsRequired, 60);
+  assert.equal(chase.ballsRemaining, 30);
+  assert.equal(chase.requiredRunRate, 12);
+
+  const won = computeChaseStats({
+    innings: 2,
+    totalOvers: 20,
+    firstInningsScore: 160,
+    target: 161,
+    runs: 162,
+    legalBalls: 112,
+  });
+  assert.equal(won.runsRequired, 0);
+  assert.equal(won.requiredRunRate, 0);
 });
