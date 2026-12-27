@@ -104,7 +104,7 @@ export default function LeaderboardPage() {
         )}
 
         <div className={isAuthenticated ? "col-lg-9" : "col-12"}>
-          <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+          <div className="d-flex flex-wrap justify-content-between align-items-center mb-2 gap-2">
             <div>
               <h1 className="h4 fw-bold mb-0 text-dark d-inline-flex align-items-center gap-2">
                 <Trophy size={22} strokeWidth={2} className="text-warning" />
@@ -116,31 +116,54 @@ export default function LeaderboardPage() {
                   : "Top fans across matches"}
               </div>
             </div>
-            <div className="d-flex flex-wrap align-items-center gap-2">
-              {matches.length > 0 && (
-                <select
-                  aria-label="Select match leaderboard"
-                  className="form-select form-select-sm kb-input"
-                  style={{ width: "auto", maxWidth: 230 }}
-                  value={selectedMatchId}
-                  onChange={(e) => setSelectedMatchId(e.target.value)}
-                >
-                  {matches.map((m) => (
-                    <option key={m.matchId} value={m.matchId}>
-                      {m.teamA} vs {m.teamB} ({m.status.toUpperCase()})
-                    </option>
-                  ))}
-                </select>
-              )}
-              <Link
-                to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
-                className="btn kb-btn-primary btn-sm px-3 rounded-pill d-inline-flex align-items-center gap-1"
-              >
-                <span>Predict Now</span>
-                <ArrowRight size={14} strokeWidth={2} />
-              </Link>
-            </div>
+            <Link
+              to={selectedMatchId ? `/match/${selectedMatchId}` : "/#matches"}
+              className="btn kb-btn-primary btn-sm px-3 rounded-pill d-inline-flex align-items-center gap-1"
+            >
+              <span>Predict Now</span>
+              <ArrowRight size={14} strokeWidth={2} />
+            </Link>
           </div>
+
+          {matches.length > 0 && (
+            <div
+              className="d-flex gap-2 overflow-x-auto pb-2 mb-2"
+              style={{ scrollbarWidth: "none" }}
+              role="group"
+              aria-label="Select match leaderboard"
+            >
+              {matches.map((m) => {
+                const active = m.matchId === selectedMatchId;
+                return (
+                  <button
+                    key={m.matchId}
+                    type="button"
+                    onClick={() => setSelectedMatchId(m.matchId)}
+                    className={`btn btn-sm rounded-pill px-3 flex-shrink-0 d-inline-flex align-items-center gap-2 ${
+                      active ? "kb-btn-primary" : "kb-bucket-btn"
+                    }`}
+                    aria-pressed={active}
+                  >
+                    {m.status === "live" && (
+                      <span
+                        className="rounded-circle"
+                        style={{
+                          width: 7,
+                          height: 7,
+                          backgroundColor: active ? "#4ade80" : "#14b86a",
+                          display: "inline-block",
+                        }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>
+                      {m.teamA} vs {m.teamB}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <ErrorMessage message={error} onDismiss={() => setError("")} />
 

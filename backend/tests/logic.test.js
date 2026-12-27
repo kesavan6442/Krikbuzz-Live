@@ -20,6 +20,7 @@ const {
   buildFallbackInningsHighlights,
 } = require("../services/aiService");
 const { computeChaseStats } = require("../controllers/matchController");
+const { computeMomentum } = require("../controllers/askController");
 
 test("formatOvers uses cricket notation (not decimal division)", () => {
   assert.equal(formatOvers(0), "0.0");
@@ -148,9 +149,9 @@ test("buildFallbackInningsHighlights returns exactly 3 grounded highlights", () 
     extras: { wides: 4, noballs: 1, byes: 1, legbyes: 2, total: 8 },
   });
   assert.equal(highlights.length, 3);
-  assert.ok(highlights[0].includes("165/6"));
-  assert.ok(highlights[1].includes("A. Sharma"));
-  assert.ok(highlights[2].includes("M. Starc"));
+  assert.ok(highlights[0].includes("A. Sharma"));
+  assert.ok(highlights[1].includes("M. Starc"));
+  assert.ok(highlights[2].includes("165/6"));
 });
 
 test("computeChaseStats computes target, runsRequired, ballsRemaining, and requiredRunRate", () => {
@@ -181,4 +182,14 @@ test("computeChaseStats computes target, runsRequired, ballsRemaining, and requi
   });
   assert.equal(won.runsRequired, 0);
   assert.equal(won.requiredRunRate, 0);
+});
+
+test("computeMomentum favors bowling team when chase RRR far exceeds CRR", () => {
+  const m = computeMomentum(
+    { battingTeam: "World XI", bowlingTeam: "India XI", runRate: 8.77, wickets: 3 },
+    { innings: 2, totalOvers: 20, firstInningsScore: 207, target: 208, runs: 133, legalBalls: 91 }
+  );
+  assert.equal(m.isEstimate, true);
+  assert.ok(m.bowlingPct > m.battingPct, `Expected bowling edge when needing 75 off 29, got ${JSON.stringify(m)}`);
+  assert.equal(m.leader, "India XI");
 });

@@ -1,4 +1,5 @@
 const Match = require("../models/Match");
+const InningsSummary = require("../models/InningsSummary");
 const { formatOvers } = require("./ballController");
 
 // Pure helper: derives live chase metrics from stored MongoDB match fields.
@@ -60,6 +61,7 @@ function formatMatchResponse(matchDoc) {
     overs: formatOvers(matchDoc.legalBalls),
     runRate: matchDoc.runRate,
     ...chase,
+    inningsStartSeq: matchDoc.inningsStartSeq || 0,
     nextSeq: matchDoc.nextSeq,
     cycle: matchDoc.cycle || 1,
     latestBall: matchDoc.latestBall || null,
@@ -99,9 +101,53 @@ async function getMatchById(req, res) {
   }
 }
 
+// GET /api/matches/:id/summaries (persisted G2 AI innings summaries isolated by matchId)
+async function getMatchSummaries(req, res) {
+  try {
+    const matchId = req.params.id;
+    const match = await Match.findOne({ matchId }).select("inningsSummaries").lean();
+    if (!match) {
+      return res.status(404).json({ error: "Match not found" });
+    }
+
+    const docs = await InningsSummary.find({ matchId })
+      .sort({ cycle: -1, innings: -1, generatedAt: -1 })
+      .limit(10)
+      .lean();
+
+    if (docs.length > 0) {
+      return res.status(200).json({
+        summaries: docs.map((d) => ({
+          id: d._id.toString(),
+          matchId: d.matchId,
+          cycle: d.cycle,
+          innings: d.innings,
+          team: d.team,
+          score: d.score,
+          overs: d.overs,
+          runRate: d.runRate,
+          highlights: d.highlights,
+          status: d.status,
+          source: d.source,
+          generatedAt: d.generatedAt,
+        })),
+      });
+    }
+
+    // Backwards-compatible read of pre-existing embedded summaries
+    return res.status(200).json({
+      summaries: Array.isArray(match.inningsSummaries) ? match.inningsSummaries : [],
+    });
+  } catch (error) {
+    console.error("getMatchSummaries error:", error.message);
+    return res.status(500).json({ error: "Failed to fetch innings summaries" });
+  }
+}
+
 module.exports = {
   computeChaseStats,
   formatMatchResponse,
   getMatches,
   getMatchById,
+  getMatchSummaries,
 };

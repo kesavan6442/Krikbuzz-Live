@@ -1,5 +1,6 @@
 const Match = require("../models/Match");
 const Ball = require("../models/Ball");
+const InningsSummary = require("../models/InningsSummary");
 const { calculateUpdatedScore, formatOvers } = require("../controllers/ballController");
 const { scoreOverPredictions } = require("../controllers/predictionController");
 const { formatMatchResponse } = require("../controllers/matchController");
@@ -187,6 +188,109 @@ async function allocateNextSeq(matchId) {
   return { seq: updated.nextSeq, match: updated };
 }
 
+// G2: Deduplicated async innings summary generator.
+// Physically prevents duplicate records & concurrent generation via unique (matchId, cycle, innings) index.
+async function generateAndStoreInningsSummary(completedSnapshot) {
+  const matchId = completedSnapshot.matchId;
+  const cycle = completedSnapshot.cycle || 1;
+  const innings = completedSnapshot.innings;
+
+  // Step 1: Atomically claim this (matchId, cycle, innings) summary slot
+  let placeholder;
+  try {
+    placeholder = await InningsSummary.create({
+      matchId,
+      cycle,
+      innings,
+      team: completedSnapshot.battingTeam,
+      score: `${completedSnapshot.runs}/${completedSnapshot.wickets}`,
+      overs: formatOvers(completedSnapshot.legalBalls),
+      runRate: completedSnapshot.runRate || 0,
+      highlights: [],
+      status: "generating",
+      source: "pending",
+    });
+  } catch (err) {
+    // Error 11000 = another event/instance already claimed or completed this innings summary
+    if (err.code === 11000) {
+      return null;
+    }
+    throw err;
+  }
+
+  const pendingPayload = {
+    id: placeholder._id.toString(),
+    matchId,
+    cycle,
+    innings,
+    team: placeholder.team,
+    score: placeholder.score,
+    overs: placeholder.overs,
+    runRate: placeholder.runRate,
+    highlights: [],
+    status: "generating",
+    source: "pending",
+    generatedAt: placeholder.generatedAt,
+  };
+  broadcastInningsSummary(matchId, pendingPayload);
+
+  // Step 2: Compute verified stats strictly from THIS match's current innings cycle
+  const filter = { matchId, innings };
+  if (completedSnapshot.inningsStartSeq > 0) {
+    filter.seq = { $gt: completedSnapshot.inningsStartSeq };
+  }
+  const inningsBalls = await Ball.find(filter).sort({ seq: 1 }).lean();
+  const facts = computeMatchFacts(completedSnapshot, inningsBalls);
+  const aiSummary = await generateInningsSummary(facts);
+
+  // Step 3: Persist final 3 highlights
+  const finalDoc = await InningsSummary.findByIdAndUpdate(
+    placeholder._id,
+    {
+      $set: {
+        highlights: aiSummary.highlights,
+        status: aiSummary.status || (aiSummary.source === "gemini" ? "completed" : "fallback"),
+        source: aiSummary.source,
+        generatedAt: new Date(),
+      },
+    },
+    { new: true }
+  );
+
+  const summaryRecord = {
+    id: finalDoc._id.toString(),
+    matchId: finalDoc.matchId,
+    cycle: finalDoc.cycle,
+    innings: finalDoc.innings,
+    team: finalDoc.team,
+    score: finalDoc.score,
+    overs: finalDoc.overs,
+    runRate: finalDoc.runRate,
+    highlights: finalDoc.highlights,
+    status: finalDoc.status,
+    source: finalDoc.source,
+    generatedAt: finalDoc.generatedAt,
+    createdAt: finalDoc.generatedAt,
+  };
+
+  // Keep Match.inningsSummaries synced cleanly for existing consumers
+  await Match.updateOne(
+    { matchId },
+    {
+      $push: {
+        inningsSummaries: {
+          $each: [summaryRecord],
+          $position: 0,
+          $slice: 4,
+        },
+      },
+    }
+  );
+
+  broadcastInningsSummary(matchId, summaryRecord);
+  return summaryRecord;
+}
+
 // Generates, saves, broadcasts, and scores a single delivery for a match.
 // Never blocks the live score update while waiting for AI commentary.
 async function recordSimulatedBall(matchId) {
@@ -261,6 +365,7 @@ async function recordSimulatedBall(matchId) {
   const formattedSnapshot = formatMatchResponse(savedMatch);
   const scoreSnapshot = {
     innings: formattedSnapshot.innings,
+    inningsStartSeq: formattedSnapshot.inningsStartSeq,
     battingTeam: formattedSnapshot.battingTeam,
     bowlingTeam: formattedSnapshot.bowlingTeam,
     runs: formattedSnapshot.runs,
@@ -298,50 +403,16 @@ async function recordSimulatedBall(matchId) {
     );
   }
 
-  // G2: When an innings ends, generate and save an AI summary with 3 grounded highlights
+  // G2: When an innings ends, trigger deduplicated async AI summary generation (never blocks live score)
   if (inningsEnded) {
     const completedSnapshot = {
       ...savedMatch.toObject(),
       inningsStartSeq: match.inningsStartSeq || 0,
     };
-    setImmediate(async () => {
-      try {
-        const filter = { matchId, innings: completedSnapshot.innings };
-        if (completedSnapshot.inningsStartSeq > 0) {
-          filter.seq = { $gt: completedSnapshot.inningsStartSeq };
-        }
-        const inningsBalls = await Ball.find(filter).sort({ seq: 1 }).lean();
-        const facts = computeMatchFacts(completedSnapshot, inningsBalls);
-        const aiSummary = await generateInningsSummary(facts);
-
-        const summaryRecord = {
-          cycle: completedSnapshot.cycle || 1,
-          innings: completedSnapshot.innings,
-          team: completedSnapshot.battingTeam,
-          score: `${completedSnapshot.runs}/${completedSnapshot.wickets}`,
-          overs: formatOvers(completedSnapshot.legalBalls),
-          highlights: aiSummary.highlights,
-          source: aiSummary.source,
-          createdAt: new Date().toISOString(),
-        };
-
-        await Match.updateOne(
-          { matchId },
-          {
-            $push: {
-              inningsSummaries: {
-                $each: [summaryRecord],
-                $position: 0,
-                $slice: 4,
-              },
-            },
-          }
-        );
-
-        broadcastInningsSummary(matchId, summaryRecord);
-      } catch (err) {
+    setImmediate(() => {
+      generateAndStoreInningsSummary(completedSnapshot).catch((err) => {
         console.warn("Innings summary generation failed:", err.message);
-      }
+      });
     });
   }
 
@@ -532,6 +603,13 @@ function getActiveSimulatorIds() {
   return Array.from(simulators.keys());
 }
 
+function stopAllSimulators() {
+  for (const [matchId, state] of simulators.entries()) {
+    clearInterval(state.timer);
+    simulators.delete(matchId);
+  }
+}
+
 // Preserves existing startup helper for the default always-live "demo" match
 async function startDemoSimulator() {
   const enabled = String(process.env.ENABLE_DEMO_SIMULATOR || "true").toLowerCase() !== "false";
@@ -572,8 +650,10 @@ module.exports = {
   DEMO_MATCH_ID,
   ensureDemoMatch,
   recordSimulatedBall,
+  generateAndStoreInningsSummary,
   startMatchSimulator,
   stopMatchSimulator,
+  stopAllSimulators,
   getActiveSimulatorIds,
   startDemoSimulator,
   stopDemoSimulator,

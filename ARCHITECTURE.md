@@ -35,11 +35,23 @@
 - **Chat:** `userId`, `matchId`, `username`, `text`, `createdAt`.
   - Index: `{ matchId: 1, createdAt: -1 }` — speeds up loading recent messages.
 
-## 3. Dual Real-Time WebSocket Architecture
+## 3. Dual Real-Time WebSocket Architecture (Single & Multi-Instance G1)
 
 Both Socket.IO and native WebSocket share the exact same Node.js `http.Server` port:
 - `new WebSocketServer({ noServer: true })` handles HTTP `upgrade` requests **only** when `url.pathname === "/ws"`.
 - Socket.IO automatically handles `/socket.io/` upgrades without interfering with `/ws`.
+
+When `REDIS_URL` is configured, `backend/services/redisPubSub.js` opens three dedicated Redis connections:
+1. **`publisher`**: publishes native `/ws` events to `krikbuzz:events` and serves Socket.IO adapter publishing.
+2. **`subscriber`**: subscribes to `krikbuzz:events` (JSON strings) and invokes `deliverLocalNativeEvent()` on every backend instance.
+3. **`ioSubscriber`**: dedicated to `@socket.io/redis-adapter` (which internally uses buffer-mode `pSubscribe`/`subscribe`).
+
+To guarantee **zero duplicate delivery** when Redis is enabled:
+- **Socket.IO (`match:<id>` and `lobby` rooms):** the originating instance emits via `io.to(...).emit(...)` **once**, and `@socket.io/redis-adapter` relays it to every other instance automatically.
+- **Native WebSocket (`/ws`):** the originating instance publishes to `krikbuzz:events`, and each instance delivers only to its local `nativeClientsByMatch.get(matchId)` clients (preserving `replaying`, `liveBuffer`, and `lastSentSeq` deduplication).
+- **Local dev without Redis:** when `REDIS_URL` is unset, `getRedisStatus()` reports `"disabled"` and both layers broadcast locally inside the single Node.js process.
+
+On `SIGINT`/`SIGTERM`, `gracefulShutdown()` stops all match simulators, closes `/ws` and Socket.IO sockets, closes HTTP, quits all three Redis clients, and disconnects MongoDB.
 
 ## 4. Reconnection & Race-Condition-Free Replay
 

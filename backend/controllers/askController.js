@@ -3,6 +3,7 @@ const Ball = require("../models/Ball");
 const Chat = require("../models/Chat");
 const Prediction = require("../models/Prediction");
 const { formatOvers, isLegalDelivery } = require("./ballController");
+const { computeChaseStats } = require("./matchController");
 const {
   answerMatchQuestion,
   generatePredictionHint,
@@ -130,15 +131,34 @@ function computeMatchFacts(match, balls) {
   };
 }
 
-// Deterministic momentum score (0..100 batting edge) from live MongoDB facts
-function computeMomentum(facts) {
-  const rrFactor = Math.min(25, Math.max(-20, (Number(facts.runRate || 0) - 7.5) * 6));
-  const wicketFactor = Math.max(-25, (3 - Number(facts.wickets || 0)) * 5);
-  const battingPct = Math.round(Math.min(88, Math.max(12, 50 + rrFactor + wicketFactor)));
+// Deterministic ESTIMATED momentum score (0..100 batting edge) from live MongoDB facts.
+// During a chase (innings 2), compares real CRR vs RRR and wickets in hand.
+function computeMomentum(facts, match = null) {
+  const chase = match ? computeChaseStats(match) : null;
+  let battingPct = 50;
+
+  if (chase && chase.target !== null) {
+    if (chase.runsRequired === 0) {
+      battingPct = 100;
+    } else if (chase.ballsRemaining === 0 || Number(facts.wickets || 0) >= 10) {
+      battingPct = 0;
+    } else {
+      const rateDiff = Number(facts.runRate || 0) - Number(chase.requiredRunRate || 0);
+      const wicketsInHand = Math.max(0, 10 - Number(facts.wickets || 0));
+      const rateFactor = Math.max(-35, Math.min(35, rateDiff * 5.2));
+      const wicketFactor = (wicketsInHand - 5) * 3.5;
+      battingPct = Math.round(Math.min(92, Math.max(8, 50 + rateFactor + wicketFactor)));
+    }
+  } else {
+    const rrFactor = Math.min(25, Math.max(-20, (Number(facts.runRate || 0) - 7.5) * 6));
+    const wicketFactor = Math.max(-25, (3 - Number(facts.wickets || 0)) * 5);
+    battingPct = Math.round(Math.min(88, Math.max(12, 50 + rrFactor + wicketFactor)));
+  }
+
   const bowlingPct = 100 - battingPct;
   const leader =
     battingPct > 55 ? facts.battingTeam : bowlingPct > 55 ? facts.bowlingTeam : "Even contest";
-  return { battingPct, bowlingPct, leader };
+  return { battingPct, bowlingPct, leader, isEstimate: true };
 }
 
 // GET /api/matches/:id/scorecard (full live batting, bowling, and over-by-over stats)
@@ -149,7 +169,7 @@ async function getMatchScorecard(req, res) {
 
     const balls = await Ball.find({ matchId: req.params.id }).sort({ seq: 1 }).lean();
     const facts = computeMatchFacts(match, balls);
-    const momentum = computeMomentum(facts);
+    const momentum = computeMomentum(facts, match);
 
     return res.status(200).json({
       batters: facts.allBatters,
@@ -189,8 +209,9 @@ async function getMatchPulse(req, res) {
 
     const balls = await Ball.find({ matchId: req.params.id }).sort({ seq: 1 }).lean();
     const facts = computeMatchFacts(match, balls);
-    const momentum = computeMomentum(facts);
-    const pulse = await generateMatchPulse(facts, momentum);
+    const chase = computeChaseStats(match);
+    const momentum = computeMomentum(facts, match);
+    const pulse = await generateMatchPulse({ ...facts, ...chase }, momentum);
     return res.status(200).json({ ...pulse, momentum });
   } catch (error) {
     console.error("getMatchPulse error:", error.message);
@@ -234,8 +255,13 @@ async function getCoachTip(req, res) {
       predictionsCount: preds.length,
       scoredCount: scored.length,
       exactHits: scored.filter((p) => p.points === 10).length,
+      closeHits: scored.filter((p) => p.points === 3).length,
+      missedHits: scored.filter((p) => p.points === 0).length,
     };
-    const tip = await generateCoachTip(userStats, facts);
+    const tip = await generateCoachTip(userStats, {
+      ...facts,
+      result: match.result || "",
+    });
     return res.status(200).json(tip);
   } catch (error) {
     console.error("getCoachTip error:", error.message);
@@ -280,6 +306,7 @@ async function askMatch(req, res) {
 module.exports = {
   askMatch,
   computeMatchFacts,
+  computeMomentum,
   getMatchScorecard,
   getPredictionHint,
   getMatchPulse,

@@ -110,6 +110,17 @@ export default function PredictionCard({
   const alreadyPredictedSelected = myPredictions.some(
     (p) => p.innings === match?.innings && p.over === parsedSelectedOver
   );
+  // Find next unpredicted open over for one-click jump
+  let nextUnpredictedOver = null;
+  for (let ov = nextOpenOver; ov <= (match?.totalOvers || 20); ov++) {
+    const taken = myPredictions.some(
+      (p) => p.innings === match?.innings && p.over === ov
+    );
+    if (!taken) {
+      nextUnpredictedOver = ov;
+      break;
+    }
+  }
 
   return (
     <div className="kb-card p-3">
@@ -206,8 +217,22 @@ export default function PredictionCard({
           </div>
 
           {alreadyPredictedSelected && (
-            <div className="small text-primary bg-primary-subtle rounded-2 px-2 py-1 mb-2 text-center fw-semibold">
-              Already predicted Over {parsedSelectedOver} — pick another over.
+            <div className="small text-primary bg-primary-subtle rounded-2 px-2 py-1 mb-2 d-flex align-items-center justify-content-between gap-2 fw-semibold">
+              <span>Already predicted Over {parsedSelectedOver}.</span>
+              {nextUnpredictedOver && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary py-0 px-2"
+                  style={{ fontSize: "0.7rem" }}
+                  onClick={() => {
+                    setSelectedOver(nextUnpredictedOver);
+                    setError("");
+                    setSuccess("");
+                  }}
+                >
+                  Pick Ov {nextUnpredictedOver}
+                </button>
+              )}
             </div>
           )}
 

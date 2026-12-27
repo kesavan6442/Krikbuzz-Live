@@ -1,5 +1,6 @@
 // Krikbuzz Live Service Worker (Bonus: Offline PWA for the scorecard)
-const CACHE_NAME = "krikbuzz-live-v1";
+// Uses network-first for HTML & APIs so users always get the latest version when online.
+const CACHE_NAME = "krikbuzz-live-v2";
 const APP_SHELL = ["/", "/index.html", "/manifest.json", "/krikbuzz-logo.jpg", "/hero-stadium-light.jpg"];
 
 self.addEventListener("install", (event) => {
@@ -25,7 +26,15 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Network-first cache for match scorecard APIs so offline users still see the last known score
+  // Never intercept Socket.IO or non-match API calls
+  if (url.pathname.startsWith("/socket.io/")) return;
+
+  // Never cache local dev server assets so Vite HMR always stays fresh
+  if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+    if (!url.pathname.startsWith("/api/matches")) return;
+  }
+
+  // Network-first cache for match scorecard APIs (offline fallback)
   if (url.pathname.startsWith("/api/matches")) {
     event.respondWith(
       fetch(request)
@@ -39,16 +48,26 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Skip other API/WebSocket traffic
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/socket.io/")) {
+  if (url.pathname.startsWith("/api/")) return;
+
+  // Network-first for HTML navigation so deployments always load fresh JS bundles
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put("/index.html", clone));
+          return response;
+        })
+        .catch(() => caches.match("/index.html"))
+    );
     return;
   }
 
-  // Cache-first for static assets; fall back to index.html for SPA navigation offline
+  // Stale-while-revalidate for static assets
   event.respondWith(
     caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request)
+      const networkFetch = fetch(request)
         .then((response) => {
           if (response && response.status === 200 && response.type === "basic") {
             const clone = response.clone();
@@ -56,7 +75,8 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => (request.mode === "navigate" ? caches.match("/index.html") : undefined));
+        .catch(() => cached);
+      return cached || networkFetch;
     })
   );
 });

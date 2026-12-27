@@ -270,40 +270,39 @@ function buildFallbackAnswer(question, facts) {
   return `${facts.teamA} vs ${facts.teamB} (${facts.status}): ${facts.battingTeam} ${facts.runs}/${facts.wickets} in ${facts.overs} overs (RR ${facts.runRate}). Specific detail requested may not be available in current match records.`;
 }
 
-// G2: Builds 3 grounded innings highlights directly from MongoDB-computed facts.
+// G2: Builds EXACTLY 3 grounded innings highlights directly from MongoDB-computed facts:
+// 1. Best batting performance  2. Important bowling performance  3. Key situation / turning point
 function buildFallbackInningsHighlights(facts) {
-  const highlights = [
-    `${facts.battingTeam} posted ${facts.runs}/${facts.wickets} in ${facts.overs} overs (run rate ${facts.runRate}).`,
-  ];
+  const battingLine = facts.topScorer
+    ? `Best batting: ${facts.topScorer.name} scored ${facts.topScorer.runs} runs off ${facts.topScorer.balls} balls (${facts.topScorer.fours} fours, ${facts.topScorer.sixes} sixes).`
+    : `Batting: ${facts.battingTeam} finished at ${facts.runs}/${facts.wickets} with no individual batter records available.`;
 
-  if (facts.topScorer) {
-    highlights.push(
-      `Top scorer: ${facts.topScorer.name} scored ${facts.topScorer.runs} runs off ${facts.topScorer.balls} balls (${facts.topScorer.fours} fours, ${facts.topScorer.sixes} sixes).`
-    );
-  } else {
-    highlights.push(`Total extras conceded: ${facts.extras?.total || 0}.`);
+  const bowlingLine =
+    facts.topWicketTaker && facts.topWicketTaker.wickets > 0
+      ? `Top bowling: ${facts.topWicketTaker.name} took ${facts.topWicketTaker.wickets} wicket${facts.topWicketTaker.wickets === 1 ? "" : "s"} for ${facts.topWicketTaker.runsConceded} runs.`
+      : `Bowling summary: ${facts.extras?.total || 0} extras conceded (${facts.extras?.wides || 0} wides, ${facts.extras?.noballs || 0} no-balls).`;
+
+  let keyMomentLine = `${facts.battingTeam} posted ${facts.runs}/${facts.wickets} in ${facts.overs} overs (RR ${facts.runRate}).`;
+  if (Array.isArray(facts.overSummaries) && facts.overSummaries.length > 0) {
+    const bigOver = [...facts.overSummaries].sort((a, b) => b.runs - a.runs)[0];
+    if (bigOver && bigOver.runs > 0) {
+      keyMomentLine = `Key moment: Over ${bigOver.over} was the biggest over with ${bigOver.runs} runs, helping ${facts.battingTeam} reach ${facts.runs}/${facts.wickets} (${facts.overs} ov, RR ${facts.runRate}).`;
+    }
   }
 
-  if (facts.topWicketTaker && facts.topWicketTaker.wickets > 0) {
-    highlights.push(
-      `Bowling pick: ${facts.topWicketTaker.name} took ${facts.topWicketTaker.wickets} wicket${facts.topWicketTaker.wickets === 1 ? "" : "s"} conceding ${facts.topWicketTaker.runsConceded} runs.`
-    );
-  } else {
-    highlights.push(
-      `Bowling extras summary: ${facts.extras?.wides || 0} wides, ${facts.extras?.noballs || 0} no-balls, ${facts.extras?.byes || 0} byes, ${facts.extras?.legbyes || 0} leg-byes.`
-    );
-  }
-
-  return highlights.slice(0, 3);
+  return [battingLine, bowlingLine, keyMomentLine];
 }
 
 // G2: Generates an AI innings summary with EXACTLY 3 highlights when an innings ends.
 async function generateInningsSummary(facts) {
   const prompt = [
     "You are Krikbuzz Live's cricket analyst.",
-    "Summarize the completed innings in EXACTLY 3 short bullet highlights using ONLY the JSON facts below.",
-    "Never invent any numbers or outside history.",
-    'Reply ONLY with a JSON array of 3 strings, e.g. ["highlight 1", "highlight 2", "highlight 3"].',
+    "Summarize the completed innings in EXACTLY 3 short factual highlights using ONLY the JSON facts below:",
+    "1. Best batting performance",
+    "2. Important bowling performance",
+    "3. Key match situation or turning point (e.g. biggest over, target set, or final run rate)",
+    "Rules: Never invent player names, scores, or events. If data is missing, state only supported facts.",
+    'Reply ONLY with a JSON array of exactly 3 strings: ["highlight 1", "highlight 2", "highlight 3"].',
     `Facts: ${JSON.stringify(facts)}`,
   ].join("\n");
 
@@ -313,10 +312,15 @@ async function generateInningsSummary(facts) {
       const jsonMatch = aiReply.match(/\[[\s\S]*\]/);
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
-        if (Array.isArray(parsed) && parsed.length === 3 && parsed.every((x) => typeof x === "string")) {
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 3 &&
+          parsed.every((x) => typeof x === "string" && x.trim().length > 0)
+        ) {
           return {
             highlights: parsed.map((h) => h.trim()),
             source: "gemini",
+            status: "completed",
           };
         }
       }
@@ -328,6 +332,7 @@ async function generateInningsSummary(facts) {
   return {
     highlights: buildFallbackInningsHighlights(facts),
     source: "fallback",
+    status: "fallback",
   };
 }
 
@@ -393,13 +398,30 @@ async function generatePredictionHint(facts, recentOvers) {
 
 // E. AI Match Pulse (1 short tactical read on current momentum)
 async function generateMatchPulse(facts, momentum) {
-  const fallback = `${facts.battingTeam} are ${facts.runs}/${facts.wickets} (${facts.overs} ov, RR ${facts.runRate}) — momentum favors ${momentum.leader}.`;
+  const chaseNote =
+    facts.target !== null && facts.target !== undefined
+      ? ` needing ${facts.runsRequired} off ${facts.ballsRemaining} balls (RRR ${facts.requiredRunRate})`
+      : "";
+  const fallback = `${facts.battingTeam} are ${facts.runs}/${facts.wickets} (${facts.overs} ov, CRR ${facts.runRate})${chaseNote} — estimated edge favors ${momentum.leader}.`;
 
   const prompt = [
     "You are Krikbuzz Live's match analyst.",
-    "Write ONE crisp tactical sentence (max 20 words) describing the match momentum using ONLY the JSON below.",
-    "Do NOT invent stats or predict final winners as facts.",
-    `Data: ${JSON.stringify({ battingTeam: facts.battingTeam, bowlingTeam: facts.bowlingTeam, runs: facts.runs, wickets: facts.wickets, overs: facts.overs, runRate: facts.runRate, momentum })}`,
+    "Write ONE crisp tactical sentence (max 22 words) describing the current match situation using ONLY the JSON below.",
+    "If referring to momentum/win percentage, clearly treat it as an estimate — never a guaranteed outcome.",
+    "Do NOT invent stats.",
+    `Data: ${JSON.stringify({
+      battingTeam: facts.battingTeam,
+      bowlingTeam: facts.bowlingTeam,
+      runs: facts.runs,
+      wickets: facts.wickets,
+      overs: facts.overs,
+      runRate: facts.runRate,
+      target: facts.target ?? null,
+      runsRequired: facts.runsRequired ?? null,
+      ballsRemaining: facts.ballsRemaining ?? null,
+      requiredRunRate: facts.requiredRunRate ?? null,
+      estimatedMomentum: momentum,
+    })}`,
   ].join("\n");
 
   const aiText = await callGemini(prompt);
@@ -434,16 +456,35 @@ async function generateChatRecap(messages) {
 
 // G. AI Personal Coach Tip for the signed-in user's Dashboard
 async function generateCoachTip(userStats, matchFacts) {
-  const fallback =
-    userStats.scoredCount === 0
-      ? `Make your first prediction — current run rate is ${matchFacts.runRate} (${matchFacts.overs} ov).`
-      : `You have ${userStats.totalPoints} pts across ${userStats.scoredCount} scored overs. Watch the ${matchFacts.runRate} run rate before locking your next pick!`;
+  let fallback = "";
+
+  if (matchFacts.status === "upcoming") {
+    fallback = `${matchFacts.teamA} vs ${matchFacts.teamB} hasn't started yet — lock your early prediction for Over 1 or Over 2!`;
+  } else if (matchFacts.status === "completed") {
+    fallback =
+      userStats.scoredCount === 0
+        ? `Match finished (${matchFacts.result || "completed"}). Open a live match to start earning points!`
+        : `Final match total: ${userStats.totalPoints} pts (${userStats.exactHits} exact, ${userStats.closeHits || 0} close).`;
+  } else {
+    fallback =
+      userStats.scoredCount === 0
+        ? `Make your first prediction — current run rate is ${matchFacts.runRate} (${matchFacts.overs} ov).`
+        : `${userStats.exactHits} exact & ${userStats.closeHits || 0} close from ${userStats.scoredCount} scored overs (${userStats.totalPoints} pts). Current RR: ${matchFacts.runRate}.`;
+  }
 
   const prompt = [
     "You are Krikbuzz Live's friendly prediction coach.",
-    "Give ONE short encouraging tip (max 20 words) using ONLY the user stats and live match stats below.",
-    "Never invent numbers.",
-    `Data: ${JSON.stringify({ userStats, runRate: matchFacts.runRate, wickets: matchFacts.wickets, overs: matchFacts.overs })}`,
+    "Give ONE short encouraging tip (max 20 words) using ONLY the user stats and match facts below.",
+    "Never invent numbers. If the match is upcoming, suggest locking an early pick. If completed, summarize their score.",
+    `Data: ${JSON.stringify({
+      userStats,
+      status: matchFacts.status,
+      teams: `${matchFacts.teamA} vs ${matchFacts.teamB}`,
+      runRate: matchFacts.runRate,
+      wickets: matchFacts.wickets,
+      overs: matchFacts.overs,
+      result: matchFacts.result || "",
+    })}`,
   ].join("\n");
 
   const aiText = await callGemini(prompt);

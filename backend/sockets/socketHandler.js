@@ -1,10 +1,12 @@
 const { Server } = require("socket.io");
 const { WebSocketServer } = require("ws");
+const { createAdapter } = require("@socket.io/redis-adapter");
 const Ball = require("../models/Ball");
 const { publishEvent, isRedisEnabled } = require("../services/redisPubSub");
 
 let io = null;
 let wss = null;
+let ioAdapterAttached = false;
 
 // Tracks active native WebSocket (/ws) clients grouped by matchId.
 // Each entry: { ws, matchId, replaying, lastSentSeq, liveBuffer }
@@ -66,75 +68,126 @@ function formatBallMessage(ballDoc, scoreSnapshot = null) {
   };
 }
 
-// Fans out an already-built event to all LOCAL native WS + Socket.IO clients.
-// Called directly in single-instance mode, or via Redis subscriber in multi-instance mode (G1).
-function deliverLocalEvent(event, matchId, payload) {
+// Delivers an event ONLY to local native WebSocket (/ws) clients subscribed to matchId.
+// Called directly in single-instance mode, or by every instance's Redis subscriber (G1).
+function deliverLocalNativeEvent(event, matchId, payload) {
+  const nativeClients = nativeClientsByMatch.get(matchId);
+  if (!nativeClients || nativeClients.size === 0) {
+    return;
+  }
+
+  // Serialize ONCE and reuse the same JSON string across all clients watching this match
+  const serialized = JSON.stringify(payload);
+
   if (event === "ball") {
-    // Serialize ONCE and reuse the same JSON string across all 50..100k clients
-    const serialized = JSON.stringify(payload);
-    const nativeClients = nativeClientsByMatch.get(matchId);
-    if (nativeClients) {
-      for (const clientState of nativeClients) {
-        if (clientState.replaying) {
-          clientState.liveBuffer.push(payload);
-        } else if (payload.seq > clientState.lastSentSeq) {
-          clientState.lastSentSeq = payload.seq;
-          safeSendRaw(clientState.ws, serialized);
-        }
+    for (const clientState of nativeClients) {
+      if (clientState.replaying) {
+        clientState.liveBuffer.push(payload);
+      } else if (payload.seq > clientState.lastSentSeq) {
+        clientState.lastSentSeq = payload.seq;
+        safeSendRaw(clientState.ws, serialized);
       }
     }
+    return;
+  }
 
-    if (io) {
-      const room = io.sockets.adapter.rooms.get(`match:${matchId}`);
-      if (room) {
-        for (const socketId of room) {
-          const socket = io.sockets.sockets.get(socketId);
-          if (!socket) continue;
-          if (typeof socket.data.ballHandler === "function") {
-            socket.data.ballHandler(payload);
-          } else {
-            socket.emit("ball", payload);
-          }
+  for (const clientState of nativeClients) {
+    safeSendRaw(clientState.ws, serialized);
+  }
+}
+
+// Delivers an event to Socket.IO rooms (match:<id> and lobby for match updates).
+// When @socket.io/redis-adapter is attached, calling this ONCE on the originating instance
+// automatically fans out across ALL instances with zero duplicate deliveries.
+function deliverLocalSocketIOEvent(event, matchId, payload) {
+  if (!io) return;
+
+  if (event === "ball") {
+    if (ioAdapterAttached) {
+      io.to(`match:${matchId}`).emit("ball", payload);
+      return;
+    }
+
+    const room = io.sockets.adapter.rooms.get(`match:${matchId}`);
+    if (room) {
+      for (const socketId of room) {
+        const socket = io.sockets.sockets.get(socketId);
+        if (!socket) continue;
+        if (typeof socket.data.ballHandler === "function") {
+          socket.data.ballHandler(payload);
+        } else {
+          socket.emit("ball", payload);
         }
       }
     }
     return;
   }
 
-  const serialized = JSON.stringify(payload);
-  const nativeClients = nativeClientsByMatch.get(matchId);
-  if (nativeClients) {
-    for (const clientState of nativeClients) {
-      safeSendRaw(clientState.ws, serialized);
-    }
+  if (event === "match") {
+    io.to(`match:${matchId}`).emit("matchUpdate", payload.data);
+    // Lightweight summary event for Home page match cards (does not mix ball feeds)
+    io.to("lobby").emit("matchCardUpdate", payload.data);
   }
+  if (event === "commentary") {
+    io.to(`match:${matchId}`).emit("commentary", { ...payload, matchId });
+  }
+  if (event === "chat") {
+    io.to(`match:${matchId}`).emit("chat", payload.data);
+  }
+  if (event === "chatDeleted") {
+    io.to(`match:${matchId}`).emit("chatDeleted", payload.data);
+  }
+  if (event === "inningsSummary") {
+    io.to(`match:${matchId}`).emit("inningsSummary", { ...payload.data, matchId });
+  }
+  if (event === "predictionResult") {
+    io.to(`match:${matchId}`).emit("predictionResult", { ...payload.data, matchId });
+  }
+}
 
-  if (io) {
-    if (event === "match") {
-      io.to(`match:${matchId}`).emit("matchUpdate", payload.data);
-      // Lightweight summary event for Home page match cards (does not mix ball feeds)
-      io.to("lobby").emit("matchCardUpdate", payload.data);
-    }
-    if (event === "commentary") io.to(`match:${matchId}`).emit("commentary", { ...payload, matchId });
-    if (event === "chat") io.to(`match:${matchId}`).emit("chat", payload.data);
-    if (event === "inningsSummary") io.to(`match:${matchId}`).emit("inningsSummary", { ...payload.data, matchId });
-    if (event === "predictionResult") io.to(`match:${matchId}`).emit("predictionResult", { ...payload.data, matchId });
+// Backward-compatible helper: called by Redis subscriber for cross-instance native WS events.
+// When the Socket.IO Redis adapter is active, do NOT re-emit to Socket.IO here or clients
+// would receive duplicate events.
+function deliverLocalEvent(event, matchId, payload) {
+  deliverLocalNativeEvent(event, matchId, payload);
+  if (!ioAdapterAttached) {
+    deliverLocalSocketIOEvent(event, matchId, payload);
   }
 }
 
 async function emitEvent(event, matchId, payload) {
-  // When Redis Pub/Sub is active (G1), publish so ALL instances receive and fan out locally
   if (isRedisEnabled()) {
+    // 1. Socket.IO: emit ONCE on originating instance; Redis adapter relays to other instances
+    deliverLocalSocketIOEvent(event, matchId, payload);
+
+    // 2. Native /ws: publish via Redis krikbuzz:events so every instance sends to local /ws clients
     const published = await publishEvent(event, matchId, payload);
-    if (published) return;
+    if (!published) {
+      deliverLocalNativeEvent(event, matchId, payload);
+    }
+    return;
   }
-  deliverLocalEvent(event, matchId, payload);
+
+  deliverLocalNativeEvent(event, matchId, payload);
+  deliverLocalSocketIOEvent(event, matchId, payload);
+}
+
+// Attaches @socket.io/redis-adapter so Socket.IO rooms (match:<id>, lobby) work across instances
+function attachSocketIORedisAdapter(pubClient, subClient) {
+  if (!io || !pubClient || !subClient) {
+    return false;
+  }
+  io.adapter(createAdapter(pubClient, subClient));
+  ioAdapterAttached = true;
+  console.log("Socket.IO Redis adapter attached (rooms: match:<id>, lobby).");
+  return true;
 }
 
 // Initializes BOTH:
 // 1. Native WebSocket endpoint at /ws?matchId=demo&since=10
 // 2. Socket.IO server at /socket.io/ for the React frontend
 function initSockets(httpServer, allowedOrigin) {
+  ioAdapterAttached = false;
   io = new Server(httpServer, {
     cors: {
       origin: allowedOrigin,
@@ -296,6 +349,42 @@ function initSockets(httpServer, allowedOrigin) {
   return { io, wss };
 }
 
+function closeSockets() {
+  return new Promise((resolve) => {
+    for (const clients of nativeClientsByMatch.values()) {
+      for (const clientState of clients) {
+        try {
+          clientState.ws.close(1001, "Server shutting down");
+        } catch {
+          // Ignore close errors
+        }
+      }
+    }
+    nativeClientsByMatch.clear();
+
+    const closeWss = () =>
+      new Promise((res) => {
+        if (!wss) return res();
+        wss.close(() => {
+          wss = null;
+          res();
+        });
+      });
+
+    const closeIo = () =>
+      new Promise((res) => {
+        if (!io) return res();
+        io.close(() => {
+          io = null;
+          ioAdapterAttached = false;
+          res();
+        });
+      });
+
+    Promise.all([closeWss(), closeIo()]).then(() => resolve());
+  });
+}
+
 function broadcastBall(matchId, ballDoc, scoreSnapshot = null) {
   emitEvent("ball", matchId, formatBallMessage(ballDoc, scoreSnapshot));
 }
@@ -330,14 +419,26 @@ function broadcastChatMessage(matchId, chatDoc) {
   });
 }
 
+function broadcastChatDeleted(matchId, messageId) {
+  emitEvent("chatDeleted", matchId, {
+    type: "chatDeleted",
+    data: { id: messageId, matchId },
+  });
+}
+
 module.exports = {
   initSockets,
+  attachSocketIORedisAdapter,
+  deliverLocalNativeEvent,
+  deliverLocalSocketIOEvent,
   deliverLocalEvent,
+  closeSockets,
   broadcastBall,
   broadcastCommentaryUpdate,
   broadcastMatchUpdate,
   broadcastInningsSummary,
   broadcastPredictionResult,
   broadcastChatMessage,
+  broadcastChatDeleted,
   formatBallMessage,
 };

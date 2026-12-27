@@ -199,7 +199,9 @@ export default function Scoreboard({
 
       {thisOverBalls.length > 0 && (
         <div className="d-flex flex-wrap align-items-center gap-2 pt-3 mt-2 kb-border-top">
-          <span className="small kb-muted fw-semibold me-1">This Over:</span>
+          <span className="small kb-muted fw-semibold me-1">
+            Over {Math.floor((match.legalBalls || 0) / 6) + 1}:
+          </span>
           {thisOverBalls.map((b) => {
             const label = b.isWicket
               ? "W"
@@ -224,7 +226,13 @@ export default function Scoreboard({
               ? "kb-ball-dot"
               : "kb-ball-run";
             return (
-              <span key={b.seq} className={`kb-ball-badge ${cls}`} style={{ width: 26, height: 26, fontSize: "0.68rem" }}>
+              <span
+                key={b.seq}
+                title={b.commentary}
+                aria-label={b.commentary}
+                className={`kb-ball-badge ${cls}`}
+                style={{ width: 28, height: 28, fontSize: "0.7rem" }}
+              >
                 {label}
               </span>
             );
@@ -234,22 +242,23 @@ export default function Scoreboard({
 
       {momentum && (
         <div className="pt-3 mt-2 kb-border-top">
-          <div className="d-flex justify-content-between small mb-1">
+          <div className="d-flex justify-content-between align-items-center small mb-1 gap-2">
             <span className="fw-semibold text-primary">
               {match.battingTeam} {momentum.battingPct}%
             </span>
-            <span className="kb-muted" style={{ fontSize: "0.72rem" }}>
-              Live Momentum
+            <span className="kb-muted text-center" style={{ fontSize: "0.7rem" }}>
+              Est. Win Prob. (Estimate)
             </span>
-            <span className="fw-semibold text-secondary">
+            <span className="fw-semibold text-secondary text-end">
               {match.bowlingTeam} {momentum.bowlingPct}%
             </span>
           </div>
-          <div className="progress" style={{ height: 6 }}>
+          <div className="progress" style={{ height: 7 }}>
             <div
               className="progress-bar bg-primary"
               style={{ width: `${momentum.battingPct}%` }}
               role="progressbar"
+              aria-label={`Estimated win probability for ${match.battingTeam}`}
               aria-valuenow={momentum.battingPct}
               aria-valuemin="0"
               aria-valuemax="100"

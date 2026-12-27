@@ -24,7 +24,7 @@ Krikbuzz Live is a beginner-friendly, full-stack real-time cricket match centre 
 ## Technology Stack
 
 - **Frontend:** React 18, Vite, JavaScript, Bootstrap 5, React Router DOM, Axios, Socket.IO Client
-- **Backend:** Node.js, Express (CommonJS), MongoDB, Mongoose, JWT (`jsonwebtoken`), `bcryptjs`, `ws`, `socket.io`, `dotenv`, `cors`
+- **Backend:** Node.js, Express (CommonJS), MongoDB, Mongoose, JWT (`jsonwebtoken`), `bcryptjs`, `ws`, `socket.io`, `@socket.io/redis-adapter`, `redis` (optional), `dotenv`, `cors`
 - **AI:** Google Gemini REST API via Node 22 built-in `fetch` (with fallback logic)
 - **Testing:** Node built-in test runner (`node:test`) + full API/WebSocket integration test script
 
@@ -160,7 +160,7 @@ node scripts/createAdmin.js
 ---
 
 - **Good-to-Have & Bonus Features:**
-  - **G1 — Multi-instance WebSocket Scaling:** Optional Redis Pub/Sub bridge (`backend/services/redisPubSub.js`) activated when `REDIS_URL` is configured. Runs cleanly single-instance when unset.
+  - **G1 — Multi-instance WebSocket Scaling:** Optional Redis Pub/Sub bridge (`backend/services/redisPubSub.js`) + `@socket.io/redis-adapter` activated when `REDIS_URL` is configured. Native `/ws` fans out via `krikbuzz:events`; Socket.IO rooms (`match:<id>`, `lobby`) sync via the adapter with zero duplicate delivery. Runs cleanly single-instance when unset.
   - **G2 — AI Innings Summary:** Generates and persists 3 grounded highlights when an innings ends (`Match.inningsSummaries`), broadcast live via `/ws` and Socket.IO.
   - **Bonus — Wicket Push Notifications:** Browser `Notification` API alert toggle inside the scoreboard header.
   - **Bonus — Offline Scorecard PWA:** `frontend/public/manifest.json` + `frontend/public/sw.js` caching the app shell and latest `/api/matches` response.
@@ -170,9 +170,10 @@ node scripts/createAdmin.js
 
 ```powershell
 cd backend
-npm test                  # 7 unit tests (scoring, extras, wickets, predictions, moderation, innings summary)
+npm test                  # 9 unit tests (scoring, extras, wickets, predictions, moderation, innings summary, chase, momentum)
 npm run test:integration  # 16 end-to-end API + MongoDB + /ws replay & race-condition tests
 npm run test:load         # 50 concurrent /ws clients (< 1s fan-out) + 10-client reconnect replay test
+npm run test:redis        # 2-instance Redis Pub/Sub scaling test (native /ws + Socket.IO + lobby + isolation)
 ```
 
 Latest verified `npm run test:load` result:
@@ -213,6 +214,41 @@ npm run build
 
 Because Krikbuzz Live runs a **persistent WebSocket server (`/ws` + Socket.IO)** and a **continuous 3-second ball simulator**, deploy the **backend** on a persistent Node.js host (such as **Render**, **Railway**, **Fly.io**, or a VPS), **not** a stateless serverless function platform. Deploy the **frontend** static build on **Vercel** or **Netlify** and set `VITE_API_URL` to your deployed backend URL.
 
+### Scaling Across 2+ Backend Instances with Redis Pub/Sub (G1)
+
+1. **Redis Service:** Provision a managed Redis instance (Redis 6/7+, e.g., Render Key Value, Railway Redis, or Upstash TCP Redis URL) and obtain its connection string (`redis://...` or `rediss://...`). Never commit credentials.
+2. **Environment Variables (identical `MONGODB_URI`, `JWT_SECRET`, and `REDIS_URL` on every instance):**
+   ```env
+   # Instance A
+   PORT=5000
+   INSTANCE_ID=api-1
+   MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>/krikbuzz-live
+   REDIS_URL=redis://<host>:<port>
+   ENABLE_DEMO_SIMULATOR=true
+
+   # Instance B
+   PORT=5001
+   INSTANCE_ID=api-2
+   MONGODB_URI=mongodb+srv://<user>:<password>@<cluster>/krikbuzz-live
+   REDIS_URL=redis://<host>:<port>
+   ENABLE_DEMO_SIMULATOR=false
+   ```
+   > **Tip:** Run the demo simulator on only one instance (`ENABLE_DEMO_SIMULATOR=true` on Instance A, `false` on Instance B). Even if both are enabled, MongoDB's atomic `nextSeq` and `simulatorLockUntil` lease prevent duplicate balls.
+3. **Health Checks:** Point your load balancer health check at `GET /api/health`. Response example:
+   ```json
+   {
+     "status": "ok",
+     "service": "krikbuzz-live-backend",
+     "instanceId": "api-1",
+     "database": "connected",
+     "redis": "connected",
+     "timestamp": "2026-12-27T04:00:00.000Z"
+   }
+   ```
+   `redis` reports `"disabled"` when `REDIS_URL` is unset, `"connected"` when Pub/Sub is ready, and `"disconnected"` if the connection drops.
+4. **Load Balancer:** Enable WebSocket upgrade forwarding (`Upgrade` / `Connection` headers) for both `/ws` and `/socket.io/`.
+5. **Graceful Shutdown:** Both `SIGINT` and `SIGTERM` trigger `gracefulShutdown()` in `backend/server.js`, which stops all active ball simulators, closes native `/ws` and Socket.IO connections, stops accepting new HTTP traffic, cleanly quits all Redis clients, and disconnects MongoDB (with a 10s safety exit timeout).
+
 ---
 
 ## AI Usage Log
@@ -240,7 +276,7 @@ Because Krikbuzz Live runs a **persistent WebSocket server (`/ws` + Socket.IO)**
 | AI commentary (async non-blocking) & fallback (M6a) | Yes | Yes (`source: "gemini"`) | No | — |
 | Ask the Match grounded in MongoDB facts (M6b) | Yes | Yes (`source: "gemini"` + off-topic refusal) | No | — |
 | Responsive light UI, Lucide icons, loading/empty/error states, accessibility (M7) | Yes | Yes (build + browser check) | No | — |
-| Redis Pub/Sub multi-instance WS bridge (G1) | Yes | Code ready (no local Redis running) | No | — |
+| Redis Pub/Sub multi-instance WS bridge (G1) | Yes | Yes (2-instance test via in-test RESP3 broker; no live Redis installed locally) | No | — |
 | AI Innings Summary with 3 highlights (G2) | Yes | Yes (`source: "gemini"`, 3 highlights) | No | — |
 | Wicket browser notifications (Bonus) | Yes | Build verified | No | — |
 | Offline scorecard PWA (`manifest.json` + `sw.js`) (Bonus) | Yes | Build verified | No | — |
