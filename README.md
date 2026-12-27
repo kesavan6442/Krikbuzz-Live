@@ -401,16 +401,7 @@ Deploy the **backend** on a persistent Node.js host (**Render**, **Railway**, **
 
 ---
 
-## Walkthrough Quick Answers (Interview Prep)
 
-1. **How does a reconnecting fan get missed balls without gaps or duplicates?**
-   On `/ws?matchId=demo&since=10`, the server **registers the client FIRST** with `replaying = true` and a `liveBuffer`, **then** queries MongoDB for `seq > 10` sorted ascending. Live balls arriving during the DB query are buffered instead of overtaking replay. After DB replay finishes, the buffer is sorted, deduplicated against `lastSentSeq`, flushed, and live streaming begins.
-2. **How do you stop the AI from inventing stats?**
-   MongoDB and backend JS (`computeMatchFacts` in `askController.js`) are the single source of truth. Gemini receives only calculated facts (runs, wickets, overs, batters, bowlers, extras, recent balls) and is instructed to answer strictly from that JSON or refuse unavailable/off-topic questions.
-3. **What breaks first at 100,000 concurrent fans?**
-   Single-process WebSocket memory/OS file descriptors (scale horizontally with Redis Pub/Sub `REDIS_URL`), per-process in-memory chat rate limiting (move `Map` to Redis), MongoDB read spikes during reconnect storms (add read replicas + Redis caching), and LLM API quotas/latency (move AI calls to a rate-limited queue).
-
----
 
 ## Known Limitations
 
