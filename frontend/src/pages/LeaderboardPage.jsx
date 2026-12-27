@@ -1,0 +1,169 @@
+import { useEffect, useState } from "react";
+import { Link, NavLink, useNavigate } from "react-router-dom";
+import {
+  ArrowRight,
+  Crown,
+  LayoutDashboard,
+  LogOut,
+  Radio,
+  Trophy,
+} from "lucide-react";
+import api from "../services/api";
+import { useAuth } from "../context/AuthContext";
+import Loading from "../components/Loading";
+import ErrorMessage from "../components/ErrorMessage";
+
+export default function LeaderboardPage() {
+  const { user, isAuthenticated, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    async function load() {
+      try {
+        const res = await api.get("/matches/demo/leaderboard");
+        setLeaderboard(res.data.leaderboard || []);
+      } catch (err) {
+        setError(err.response?.data?.error || "Could not load leaderboard.");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    load();
+  }, []);
+
+  function handleLogout() {
+    logout();
+    navigate("/");
+  }
+
+  return (
+    <div className="container py-4">
+      <div className="row g-4">
+        {isAuthenticated && (
+          <div className="col-lg-3">
+            <aside className="kb-sidebar p-3 d-flex flex-column gap-2 h-100">
+              <NavLink to="/dashboard" className="kb-side-link">
+                <LayoutDashboard size={18} strokeWidth={2} />
+                <span>Dashboard</span>
+              </NavLink>
+              <NavLink to="/match/demo" className="kb-side-link">
+                <Radio size={18} strokeWidth={2} />
+                <span>Live Match</span>
+              </NavLink>
+              <NavLink to="/leaderboard" className="kb-side-link">
+                <Trophy size={18} strokeWidth={2} />
+                <span>Leaderboard</span>
+              </NavLink>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="btn kb-side-link text-start border-0 bg-transparent text-danger mt-auto"
+              >
+                <LogOut size={18} strokeWidth={2} />
+                <span>Logout</span>
+              </button>
+            </aside>
+          </div>
+        )}
+
+        <div className={isAuthenticated ? "col-lg-9" : "col-12"}>
+          <div className="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+            <div>
+              <h1 className="h4 fw-bold mb-0 text-dark d-inline-flex align-items-center gap-2">
+                <Trophy size={22} strokeWidth={2} className="text-warning" />
+                <span>Leaderboard</span>
+              </h1>
+              <div className="small kb-muted">Top fans &bull; Demo Match</div>
+            </div>
+            <Link
+              to="/match/demo"
+              className="btn kb-btn-primary btn-sm px-3 rounded-pill d-inline-flex align-items-center gap-1"
+            >
+              <span>Predict Now</span>
+              <ArrowRight size={14} strokeWidth={2} />
+            </Link>
+          </div>
+
+          <ErrorMessage message={error} onDismiss={() => setError("")} />
+
+          <div className="row g-3">
+            <div className="col-md-8">
+              <div className="kb-card h-100 overflow-hidden">
+                {loading ? (
+                  <Loading />
+                ) : leaderboard.length === 0 ? (
+                  <div className="text-center py-5 px-3">
+                    <div className="kb-trophy-empty mb-3" aria-hidden="true">
+                      <Trophy size={34} strokeWidth={1.8} />
+                    </div>
+                    <div className="kb-muted fw-semibold">No predictions yet.</div>
+                  </div>
+                ) : (
+                  <div className="table-responsive">
+                    <table className="table table-hover align-middle mb-0">
+                      <thead className="table-light">
+                        <tr className="small text-uppercase">
+                          <th className="ps-3">#</th>
+                          <th>Player</th>
+                          <th className="text-end">Total Points</th>
+                          <th className="text-end pe-3">Scored</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {leaderboard.map((row) => {
+                          const isMe = user && row.userId === user.id;
+                          return (
+                            <tr key={row.userId} className={isMe ? "table-primary" : ""}>
+                              <td className="ps-3 fw-bold">
+                                {row.rank === 1 ? (
+                                  <Crown size={16} strokeWidth={2.2} className="text-warning" />
+                                ) : (
+                                  row.rank
+                                )}
+                              </td>
+                              <td>
+                                <div className="d-flex align-items-center gap-2">
+                                  <span
+                                    className="kb-avatar"
+                                    style={{ width: 28, height: 28, fontSize: "0.75rem" }}
+                                  >
+                                    {(row.name || "P").charAt(0).toUpperCase()}
+                                  </span>
+                                  <span className="fw-semibold">{row.name}</span>
+                                </div>
+                              </td>
+                              <td className="text-end fw-bold">{row.totalPoints}</td>
+                              <td className="text-end pe-3 text-muted">{row.scoredCount}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="col-md-4">
+              <div className="kb-promo-card p-4 text-center h-100 d-flex flex-column justify-content-center align-items-center">
+                <Trophy size={56} strokeWidth={1.6} className="text-warning mb-3" aria-hidden="true" />
+                <h2 className="h5 fw-bold mb-1">Play. Predict. Win!</h2>
+                <p className="small text-white-50 mb-3">
+                  Top the Krikbuzz Live board.
+                </p>
+                <Link to="/match/demo" className="btn kb-btn-primary btn-sm px-4">
+                  Open Live Match
+                </Link>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

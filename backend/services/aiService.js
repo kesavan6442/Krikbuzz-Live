@@ -1,0 +1,350 @@
+// AI Service for Krikbuzz Live
+// Uses Google Gemini REST API via Node's built-in fetch (no heavy SDK required).
+// Every function has a safe, clearly documented fallback when GEMINI_API_KEY is missing or unavailable.
+
+const GEMINI_TIMEOUT_MS = 6000;
+
+// Basic fallback moderation word/pattern list used when Gemini is unavailable
+// (and as a fast first-pass check so obvious abuse is never silently approved).
+const BLOCKED_PATTERNS = [
+  /\b(idiot|stupid|moron|loser|dumbass|bastard|asshole|bitch|fuck|fucking|shit|bullshit|craphead|dickhead|slut|whore)\b/i,
+  /\b(kill yourself|kys|go die|hope you die|you should die|threat|murder)\b/i,
+  /\b(hate speech|racial slur|terrorist)\b/i,
+  /(https?:\/\/\S+){2,}/i, // Simple spam check for repeated links
+];
+
+// Helper to call Gemini API safely with a timeout
+async function callGemini(promptText) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.trim() === "") {
+    return null;
+  }
+
+  const model = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [{ text: promptText }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 180,
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      console.warn(`Gemini API returned status ${response.status}`);
+      return null;
+    }
+
+    const data = await response.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    return typeof text === "string" && text.trim() ? text.trim() : null;
+  } catch (error) {
+    console.warn("Gemini API call failed:", error.message);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Builds a short, factual fallback commentary line using ONLY the given ball fields
+function buildFallbackCommentary(ballData) {
+  const { batsman, bowler, runs, extras, extraType, isWicket, wicketType } = ballData;
+
+  if (isWicket) {
+    const dismissal = wicketType ? ` (${wicketType})` : "";
+    return `WICKET! ${bowler} dismisses ${batsman}${dismissal}!`;
+  }
+
+  if (extraType === "wide") {
+    return `Wide ball bowled by ${bowler}; ${extras} extra run added.`;
+  }
+
+  if (extraType === "noball") {
+    if (runs > 0) {
+      return `No-ball by ${bowler} and ${batsman} scores ${runs} off the bat!`;
+    }
+    return `No-ball signaled against ${bowler}; ${extras} extra run added.`;
+  }
+
+  if (extraType === "bye") {
+    return `${batsman} misses, ${extras} bye run${extras === 1 ? "" : "s"} taken.`;
+  }
+
+  if (extraType === "legbye") {
+    return `Off the pads, ${extras} leg-bye run${extras === 1 ? "" : "s"} added.`;
+  }
+
+  if (runs === 6) {
+    return `SIX! ${batsman} sends ${bowler}'s delivery sailing over the boundary!`;
+  }
+  if (runs === 4) {
+    return `FOUR! ${batsman} drives ${bowler} cleanly to the boundary rope!`;
+  }
+  if (runs === 0) {
+    return `Dot ball. Good tight delivery from ${bowler} to ${batsman}.`;
+  }
+  return `${batsman} works ${bowler} away for ${runs} run${runs === 1 ? "" : "s"}.`;
+}
+
+// A. Generate one short AI commentary line for a single delivery.
+// Never invents player statistics — only receives the supplied ball data.
+async function generateBallCommentary(ballData) {
+  const prompt = [
+    "You are a cricket commentator.",
+    "Write ONE short, lively commentary sentence (max 18 words) using ONLY the delivery data below.",
+    "Do NOT invent career stats, strike rates, scores, or anything not in the data.",
+    `Data: ${JSON.stringify({
+      innings: ballData.innings,
+      over: ballData.over,
+      ball: ballData.ball,
+      batsman: ballData.batsman,
+      bowler: ballData.bowler,
+      runs: ballData.runs,
+      extras: ballData.extras,
+      extraType: ballData.extraType,
+      isWicket: ballData.isWicket,
+      wicketType: ballData.wicketType,
+    })}`,
+  ].join("\n");
+
+  const aiText = await callGemini(prompt);
+  if (aiText) {
+    // Strip surrounding quotes if the model wraps the sentence in quotes
+    return {
+      commentary: aiText.replace(/^["']|["']$/g, "").trim(),
+      source: "gemini",
+    };
+  }
+
+  return {
+    commentary: buildFallbackCommentary(ballData),
+    source: "fallback",
+  };
+}
+
+// Deterministic fallback chat moderation policy.
+// Clearly blocks abusive, hateful, threatening, or spammy text even without Gemini.
+function runFallbackModeration(text) {
+  const cleaned = String(text || "").trim();
+
+  if (cleaned.length === 0) {
+    return { allowed: false, reason: "Message cannot be empty", source: "fallback" };
+  }
+
+  // Block excessive repeated characters (simple spam filter, e.g., "aaaaaaaaaaaa")
+  if (/(.)\1{9,}/.test(cleaned)) {
+    return { allowed: false, reason: "Message flagged as spam", source: "fallback" };
+  }
+
+  for (const pattern of BLOCKED_PATTERNS) {
+    if (pattern.test(cleaned)) {
+      return {
+        allowed: false,
+        reason: "Message violates community guidelines",
+        source: "fallback",
+      };
+    }
+  }
+
+  return { allowed: true, reason: "Approved by fallback filter", source: "fallback" };
+}
+
+// B. Moderate a fan chat message using AI, with explicit fallback moderation if AI is unavailable.
+async function moderateChatMessage(text) {
+  // Always run the fast fallback rule first so obvious abuse is blocked immediately
+  const localCheck = runFallbackModeration(text);
+  if (!localCheck.allowed) {
+    return localCheck;
+  }
+
+  const prompt = [
+    "You are a strict chat moderator for a family-friendly cricket fan chat.",
+    "Decide if this message is safe (no profanity, insults, harassment, hate speech, threats, or spam).",
+    'Reply ONLY with JSON in this exact format: {"allowed": true} or {"allowed": false, "reason": "short reason"}',
+    `Message: ${JSON.stringify(String(text))}`,
+  ].join("\n");
+
+  const aiReply = await callGemini(prompt);
+  if (!aiReply) {
+    // Gemini unavailable — return the explicit fallback moderation result
+    return localCheck;
+  }
+
+  try {
+    const jsonMatch = aiReply.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (typeof parsed.allowed === "boolean") {
+        return {
+          allowed: parsed.allowed,
+          reason: parsed.reason || (parsed.allowed ? "Approved" : "Blocked by AI moderation"),
+          source: "gemini",
+        };
+      }
+    }
+  } catch (error) {
+    console.warn("Could not parse Gemini moderation response:", error.message);
+  }
+
+  // If AI reply could not be parsed, keep the deterministic fallback decision
+  return localCheck;
+}
+
+// Fallback answer generator using ONLY verified MongoDB match statistics
+function buildFallbackAnswer(question, facts) {
+  const q = String(question || "").toLowerCase();
+
+  if (q.includes("top scorer") || q.includes("most runs") || q.includes("highest scorer") || q.includes("leading run")) {
+    if (!facts.topScorer) {
+      return "No batting data is available yet for this match.";
+    }
+    return `${facts.topScorer.name} is currently the top scorer with ${facts.topScorer.runs} runs off ${facts.topScorer.balls} balls.`;
+  }
+
+  if (q.includes("top wicket") || q.includes("most wickets") || q.includes("best bowler") || q.includes("leading wicket")) {
+    if (!facts.topWicketTaker || facts.topWicketTaker.wickets === 0) {
+      return "No wickets have been taken yet in this match.";
+    }
+    return `${facts.topWicketTaker.name} leads the bowling with ${facts.topWicketTaker.wickets} wicket${facts.topWicketTaker.wickets === 1 ? "" : "s"} (${facts.topWicketTaker.runsConceded} runs conceded).`;
+  }
+
+  if (q.includes("score") || q.includes("runs") || q.includes("overs") || q.includes("run rate") || q.includes("wicket")) {
+    return `${facts.battingTeam} are ${facts.runs}/${facts.wickets} in ${facts.overs} overs (run rate: ${facts.runRate}) against ${facts.bowlingTeam} in innings ${facts.innings}.`;
+  }
+
+  if (q.includes("extra") || q.includes("wide") || q.includes("no-ball") || q.includes("no ball") || q.includes("bye")) {
+    return `Extras conceded so far: ${facts.extras.total} (wides: ${facts.extras.wides}, no-balls: ${facts.extras.noballs}, byes: ${facts.extras.byes}, leg-byes: ${facts.extras.legbyes}).`;
+  }
+
+  if (q.includes("last") || q.includes("recent") || q.includes("latest")) {
+    if (!facts.recentBalls || facts.recentBalls.length === 0) {
+      return "No deliveries have been bowled yet.";
+    }
+    const latest = facts.recentBalls[facts.recentBalls.length - 1];
+    return `Latest ball (Over ${latest.over}.${latest.ball}): ${latest.commentary}`;
+  }
+
+  if (q.includes("four") || q.includes("six") || q.includes("boundar")) {
+    const totalFours = (facts.batters || []).reduce((s, b) => s + (b.fours || 0), 0);
+    const totalSixes = (facts.batters || []).reduce((s, b) => s + (b.sixes || 0), 0);
+    return `In the top batters recorded this innings, there are ${totalFours} four${totalFours === 1 ? "" : "s"} and ${totalSixes} six${totalSixes === 1 ? "" : "es"}.`;
+  }
+
+  if (q.includes("weather") || q.includes("toss") || q.includes("ticket") || q.includes("world cup") || q.includes("capital") || q.includes("president")) {
+    return "That information is not available in the stored live match data.";
+  }
+
+  // Clearly decline questions that aren't answerable from available match facts
+  if (!/(match|cricket|ball|bat|bowl|team|innings|player|venue|status|boundary|four|six)/.test(q)) {
+    return "I can only answer questions using the available live cricket match data. That information is unavailable.";
+  }
+
+  return `${facts.teamA} vs ${facts.teamB} (${facts.status}): ${facts.battingTeam} ${facts.runs}/${facts.wickets} in ${facts.overs} overs (RR ${facts.runRate}). Specific detail requested may not be available in current match records.`;
+}
+
+// G2: Builds 3 grounded innings highlights directly from MongoDB-computed facts.
+function buildFallbackInningsHighlights(facts) {
+  const highlights = [
+    `${facts.battingTeam} posted ${facts.runs}/${facts.wickets} in ${facts.overs} overs (run rate ${facts.runRate}).`,
+  ];
+
+  if (facts.topScorer) {
+    highlights.push(
+      `Top scorer: ${facts.topScorer.name} scored ${facts.topScorer.runs} runs off ${facts.topScorer.balls} balls (${facts.topScorer.fours} fours, ${facts.topScorer.sixes} sixes).`
+    );
+  } else {
+    highlights.push(`Total extras conceded: ${facts.extras?.total || 0}.`);
+  }
+
+  if (facts.topWicketTaker && facts.topWicketTaker.wickets > 0) {
+    highlights.push(
+      `Bowling pick: ${facts.topWicketTaker.name} took ${facts.topWicketTaker.wickets} wicket${facts.topWicketTaker.wickets === 1 ? "" : "s"} conceding ${facts.topWicketTaker.runsConceded} runs.`
+    );
+  } else {
+    highlights.push(
+      `Bowling extras summary: ${facts.extras?.wides || 0} wides, ${facts.extras?.noballs || 0} no-balls, ${facts.extras?.byes || 0} byes, ${facts.extras?.legbyes || 0} leg-byes.`
+    );
+  }
+
+  return highlights.slice(0, 3);
+}
+
+// G2: Generates an AI innings summary with EXACTLY 3 highlights when an innings ends.
+async function generateInningsSummary(facts) {
+  const prompt = [
+    "You are Krikbuzz Live's cricket analyst.",
+    "Summarize the completed innings in EXACTLY 3 short bullet highlights using ONLY the JSON facts below.",
+    "Never invent any numbers or outside history.",
+    'Reply ONLY with a JSON array of 3 strings, e.g. ["highlight 1", "highlight 2", "highlight 3"].',
+    `Facts: ${JSON.stringify(facts)}`,
+  ].join("\n");
+
+  const aiReply = await callGemini(prompt);
+  if (aiReply) {
+    try {
+      const jsonMatch = aiReply.match(/\[[\s\S]*\]/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (Array.isArray(parsed) && parsed.length === 3 && parsed.every((x) => typeof x === "string")) {
+          return {
+            highlights: parsed.map((h) => h.trim()),
+            source: "gemini",
+          };
+        }
+      }
+    } catch (error) {
+      console.warn("Could not parse Gemini innings summary:", error.message);
+    }
+  }
+
+  return {
+    highlights: buildFallbackInningsHighlights(facts),
+    source: "fallback",
+  };
+}
+
+// C. Answer a fan's question using ONLY verified MongoDB match statistics.
+async function answerMatchQuestion(question, facts) {
+  const prompt = [
+    "You are Krikbuzz Live's match assistant.",
+    "Answer the user's question ONLY using the verified match data JSON below.",
+    "Rules:",
+    "1. Never invent statistics, player histories, or outside facts.",
+    "2. If the requested information is not in the data, clearly say that the data is unavailable.",
+    "3. If the question is unrelated to this cricket match, politely say you can only answer questions about the ongoing match.",
+    "4. Keep the answer concise (1-3 sentences).",
+    `Match data: ${JSON.stringify(facts)}`,
+    `Question: ${JSON.stringify(String(question))}`,
+  ].join("\n");
+
+  const aiAnswer = await callGemini(prompt);
+  if (aiAnswer) {
+    return { answer: aiAnswer, source: "gemini" };
+  }
+
+  return { answer: buildFallbackAnswer(question, facts), source: "fallback" };
+}
+
+module.exports = {
+  generateBallCommentary,
+  buildFallbackCommentary,
+  moderateChatMessage,
+  runFallbackModeration,
+  answerMatchQuestion,
+  generateInningsSummary,
+  buildFallbackInningsHighlights,
+};
